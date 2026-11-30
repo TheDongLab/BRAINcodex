@@ -1,11 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=rbp_junction_map
-#SBATCH --partition=day
+#SBATCH --partition=week
+#SBATCH --array=0-5
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=500G
-#SBATCH --time=24:00:00
-#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/rbp_junction_map_%j.out
-#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/rbp_junction_map_%j.err
+#SBATCH --time=7-00:00:00
+#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/rbp_junction_map_%A_%a.out
+#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/rbp_junction_map_%A_%a.err
 set -euo pipefail
 # Usage: sbatch run_rbp_junction_map.sh [--cohort both|target|answer] [--tissues TISSUE ...]
 # Override Python with TASK_PYTHON; run --help for all options.
@@ -37,7 +38,7 @@ p.add_argument('--force',action='store_true',help='Recompute completed tissues')
 p.add_argument('--batch-size',type=int,default=512,help='RBP batch size')
 p.add_argument('--cohort',choices=['both','target','answer'],default='both')
 p.add_argument('--tissues',nargs='+',help='Exact tissue directory names; default: discover directories with RNAseq/Processed')
-p.add_argument('--outdir',type=Path,default=BASE/'target_ALS/QTL/rbp_unannotated_junction_associations')
+p.add_argument('--outdir',type=Path,default=BASE/'target_ALS/QTL/rbp_junction_map')
 p.add_argument('--gtf',type=Path,default=REF/'UCSC/hg38/Annotation/gencode/gencode.v49.annotation.gtf')
 p.add_argument('--rbp-list',type=Path,default=REF/'RBP2GO/RNA_binding_proteins/RNABP_list.csv')
 p.add_argument('--min-samples',type=int,default=20)
@@ -47,6 +48,11 @@ p.add_argument('--min-tpm',type=float,default=1.0,help='Minimum median RBP TPM')
 p.add_argument('--fdr',type=float,default=0.05)
 p.add_argument('--max-map-edges',type=int,default=500,help='Maximum edges displayed in HTML; all significant results remain in tables')
 a=p.parse_args()
+TASKS=[('target','Motor_Cortex'),('target','Cervical_Spinal_Cord'),('target','Lumbar_Spinal_Cord'),('target','Frontal_Cortex'),('target','Cerebellum'),('answer','iPSC_Motor_Neuron')]
+task=int(os.environ.get('SLURM_ARRAY_TASK_ID','-1'))
+if task not in range(6): sys.exit('Submit as array with sbatch, or set SLURM_ARRAY_TASK_ID=0..5')
+a.cohort,tissue_selected=TASKS[task]
+a.tissues=[tissue_selected]
 if a.batch_size<1 or a.min_samples<5 or a.min_reads<1 or a.min_carriers<2 or not 0<a.fdr<=1: p.error('Invalid threshold')
 for f in [a.gtf,a.rbp_list]:
  if not f.is_file(): sys.exit('Missing input: '+str(f))
@@ -131,21 +137,27 @@ def design(meta,covs):
 
 def run(cohort):
  root=BASE/('target_ALS' if cohort=='target' else 'answer_ALS'); metadata,subject,covs=loadmeta(cohort,root)
- dirs=sorted([x for x in root.iterdir() if x.is_dir() and (x/'RNAseq/Processed').is_dir()]); dirs=[x for x in dirs if not a.tissues or x.name in a.tissues]
- print(cohort,'tissues:',[x.name for x in dirs],flush=True)
- for tissue in dirs:
-  out=a.outdir/cohort/tissue.name; out.mkdir(parents=True,exist_ok=True)
+ aliases={
+ 'Motor_Cortex':['Motor Cortex Lateral','Motor Cortex Medial','Lateral Motor Cortex','Medial Motor Cortex','Primary Motor Cortex L','Primary Motor Cortex M','Cortex_Motor_Unspecified','Cortex_Motor_BA4','BA4 Motor Cortex','Lateral_motor_cortex','Motor_Cortex_Lateral','Motor_Cortex_Medial','Lateral_Motor_Cortex','Medial_Motor_Cortex','Primary_Motor_Cortex_L','Primary_Motor_Cortex_M','Motor_Cortex'],
+ 'Cervical_Spinal_Cord':['Spinal_Cord_Cervical','Cervical Spinal Cord','Cervical_spinal_cord','Spinal_cord_Cervical','Cervical_Spinal_Cord'],
+ 'Lumbar_Spinal_Cord':['Lumbar Spinal Cord','Spinal_Cord_Lumbosacral','Lumbosacral_Spinal_Cord','Lumbar_spinal_cord','Lumbar_Spinal_Cord'],
+ 'Frontal_Cortex':['Frontal Cortex','Frontal_Cortex'],'Cerebellum':['Cerebellum'],'iPSC_Motor_Neuron':['iPSC_Motor_Neuron']}
+ tissue_name=tissue_selected
+ dirs=[root/x/'RNAseq/Processed' for x in aliases[tissue_name] if (root/x/'RNAseq/Processed').is_dir()]
+ print('Input directories:',*[str(x) for x in dirs],flush=True)
+ if not dirs: raise RuntimeError('No input directories for '+tissue_name)
+ for tissue in [root/tissue_name]:
+  out=a.outdir/cohort/tissue_name; out.mkdir(parents=True,exist_ok=True)
   marker=out/'COMPLETE.json'
   options={k:str(v) for k,v in vars(a).items() if k not in ('force','tissues','cohort')}
   fingerprint=hashlib.sha256(json.dumps(options,sort_keys=True).encode()).hexdigest()
   if marker.exists() and not a.force:
    old=json.loads(marker.read_text())
-   if old.get('settings')==fingerprint:
-    print('Skipping completed tissue:',cohort,tissue.name,flush=True); continue
-   raise RuntimeError('Completed tissue has different settings; use --force: '+str(out))
+   if old.get('settings')==fingerprint: print('Already complete:',out,flush=True); continue
+   raise RuntimeError('Different settings; use --force')
   if marker.exists(): marker.unlink()
-  audit=[]; samples=[]; seen=set(); processed=tissue/'RNAseq/Processed'
-  for d in sorted(processed.iterdir()):
+  audit=[]; samples=[]; seen=set()
+  for d in sorted(d for processed in dirs for d in processed.iterdir()):
    if not d.is_dir(): continue
    key=normid(d.name); jf=d/'leafcutter/juncs'/f'{d.name}.junc'; ef=d/'normalization.tab'; reason=''
    if not jf.is_file() or not ef.is_file(): reason='missing_junction_or_expression'
@@ -156,9 +168,9 @@ def run(cohort):
     sid=normid(metadata.loc[key,subject])
     if sid in seen: reason='duplicate_subject_excluded'
     else: seen.add(sid)
-   audit.append({'sample':d.name,'metadata_key':key,'status':reason or 'included'})
+   audit.append({'sample':d.name,'source_directory':str(d),'metadata_key':key,'status':reason or 'included'})
    if not reason: samples.append((d.name,key,jf,ef))
-  pd.DataFrame(audit,columns=['sample','metadata_key','status']).to_csv(out/'sample_audit.tsv',sep='\t',index=False)
+  pd.DataFrame(audit,columns=['sample','source_directory','metadata_key','status']).to_csv(out/'sample_audit.tsv',sep='\t',index=False)
   if len(samples)<a.min_samples: print(tissue.name,'too few matched samples',len(samples),flush=True); continue
   meta=metadata.loc[[s[1] for s in samples]].copy(); X,valid,covused=design(meta,covs)
   # Check rank after complete-case selection; avoid a false regression if design is singular.
@@ -194,12 +206,13 @@ def run(cohort):
   geneids=sorted(gene_symbols); E=np.array([[row.get(g,np.nan) for g in geneids] for row in ex],dtype=float)
   genes=[i for i in range(len(geneids)) if np.isfinite(E[valid,i]).sum()>=a.min_samples and np.nanmedian(E[valid,i])>=a.min_tpm and np.nanstd(E[valid,i])>0]
   print('Eligible RBP genes:',len(genes),flush=True)
-  dbpath=out/'working_associations.sqlite'
+  dbpath=out/'candidate_associations.sqlite'
   if dbpath.exists(): dbpath.unlink()
   con=sqlite3.connect(str(dbpath)); con.execute('PRAGMA journal_mode=DELETE'); con.execute('PRAGMA synchronous=NORMAL'); con.execute('PRAGMA temp_store=FILE')
   cols=['rbp_ensembl','rbp_gene','junction_id','chrom','strand','start','end','n_samples','n_with_reads','partial_r','p_value','cluster_junctions']
   con.execute('CREATE TABLE pairs (rbp_ensembl TEXT, rbp_gene TEXT, junction_id TEXT, chrom TEXT, strand TEXT, start INTEGER, end INTEGER, n_samples INTEGER, n_with_reads INTEGER, partial_r REAL, p_value REAL, cluster_junctions INTEGER, fdr REAL)')
   tested_events=0; total_pairs=0
+  pvals=open(out/'all_pvalues.float64.bin','wb')
   logged=np.log2(E+1)
   # Each event has its own covered samples. RBPs with the same missingness share one projection.
   for c,s,ivs in clusters:
@@ -229,31 +242,24 @@ def run(cohort):
       ii=np.asarray(idx)[good]; corr=np.clip((xr[:,good].T@yr)/np.sqrt(ss[good]*yy),-1+1e-12,1-1e-12)
       pv=2*tdist.sf(np.abs(corr)*np.sqrt(df/(1-corr*corr)),df)
       jid=f'chr{c}:{s}:{k[2]}-{k[3]}'; carriers=int(np.count_nonzero(counts1[mask])); batch=[(geneids[int(i)],';'.join(sorted(gene_symbols[geneids[int(i)]])),jid,c,s,k[2],k[3],n,carriers,float(r),float(p),len(keys)) for i,r,p in zip(ii,corr,pv)]
-      con.executemany('INSERT INTO pairs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)',batch); total_pairs+=len(batch); event_tested=True
+      np.asarray(pv,dtype='<f8').tofile(pvals); candidates=[row for row in batch if row[10]<=a.fdr]; con.executemany('INSERT INTO pairs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)',candidates); total_pairs+=len(batch); event_tested=True
     if event_tested: tested_events+=1
     if tested_events and tested_events%100==0: con.commit(); print('Events:',tested_events,'pairs:',total_pairs,flush=True)
-  con.commit(); print('Calculating tissue-wide FDR for',total_pairs,'tests',flush=True)
+  pvals.close(); con.commit(); candidate_count=con.execute('SELECT COUNT(*) FROM pairs').fetchone()[0]; print('Calculating tissue-wide FDR:',total_pairs,'tests;',candidate_count,'candidates',flush=True)
   # The kth largest p-value has ascending rank m-k+1. Running minimum gives BH q-values, including ties.
   updates=[]; running=1.0
   for j,(rowid,pval) in enumerate(con.execute('SELECT rowid,p_value FROM pairs ORDER BY p_value DESC,rowid DESC')):
-   running=min(running,float(pval)*total_pairs/(total_pairs-j)); updates.append((min(1.0,running),rowid))
+   running=min(running,float(pval)*total_pairs/(candidate_count-j)); updates.append((min(1.0,running),rowid))
    if len(updates)>=50000: con.executemany('UPDATE pairs SET fdr=? WHERE rowid=?',updates); updates=[]
   if updates: con.executemany('UPDATE pairs SET fdr=? WHERE rowid=?',updates)
   con.commit()
-  with gzip.open(out/'all_tested_associations.tsv.gz','wt',newline='') as fh:
-   writer=csv.writer(fh,delimiter='\t'); writer.writerow(cols+['fdr'])
-   cur=con.execute('SELECT '+','.join(cols)+',fdr FROM pairs ORDER BY p_value')
-   while True:
-    rows=cur.fetchmany(50000)
-    if not rows: break
-    writer.writerows(rows)
   sig=pd.read_sql_query('SELECT '+','.join(cols)+',fdr FROM pairs WHERE fdr<=? ORDER BY fdr,p_value',con,params=(a.fdr,))
   sig.to_csv(out/'significant_edges.tsv',sep='\t',index=False)
-  con.close(); dbpath.unlink()
+  con.close()
   rbp=sig.groupby(['rbp_ensembl','rbp_gene'],as_index=False).agg(n_junctions=('junction_id','nunique'),junctions=('junction_id',lambda x:';'.join(sorted(set(x)))))
   ev=sig.groupby('junction_id',as_index=False).agg(n_rbps=('rbp_ensembl','nunique'),rbps=('rbp_gene',lambda x:';'.join(sorted(set(x)))))
   rbp.to_csv(out/'rbp_to_junctions.tsv',sep='\t',index=False); ev.to_csv(out/'junction_to_rbps.tsv',sep='\t',index=False)
-  # Standalone interactive SVG: clicking a node highlights its connections.
+  # Standalone interactive SVG:
   edges=sig.head(a.max_map_edges).to_dict('records'); data=json.dumps(edges).replace('</','<\\/')
   html='''<!doctype html><meta charset="utf-8"><title>RBP junction associations</title><style>body{font:14px sans-serif}svg{border:1px solid #ddd}line{stroke-opacity:.32}text{font-size:11px;cursor:pointer}input{margin:8px}</style><h2>RBP–unannotated junction associations</h2><p>Click a label to highlight its links. Red: positive; blue: negative. Display limited to the strongest edges; see tables for all results.</p><input id="q" placeholder="Search label"><svg id="g"></svg><script>const E=DATA,svg=document.querySelector('#g'),N='http://www.w3.org/2000/svg';let L=[...new Set(E.map(x=>x.rbp_gene))].sort(),R=[...new Set(E.map(x=>x.junction_id))].sort(),h=Math.max(400,24*Math.max(L.length,R.length)+60);svg.setAttribute('width',1200);svg.setAttribute('height',h);let lines=[];function el(n,a){let z=document.createElementNS(N,n);for(let k in a)z.setAttribute(k,a[k]);svg.appendChild(z);return z} E.forEach(e=>{let l=el('line',{x1:250,y1:30+24*L.indexOf(e.rbp_gene),x2:750,y2:30+24*R.indexOf(e.junction_id),stroke:e.partial_r>0?'#d45d57':'#447bb5','stroke-width':1.5});lines.push([l,e])}); function label(s,x,y){let t=el('text',{x,y});t.textContent=s;t.onclick=()=>lines.forEach(([l,e])=>l.style.strokeOpacity=(e.rbp_gene===s||e.junction_id===s)?1:.03)} L.forEach((s,i)=>label(s,10,34+24*i));R.forEach((s,i)=>label(s,760,34+24*i));document.querySelector('#q').oninput=e=>{let q=e.target.value.toLowerCase();lines.forEach(([l,x])=>l.style.strokeOpacity=!q||x.rbp_gene.toLowerCase().includes(q)||x.junction_id.toLowerCase().includes(q)? .8:.03)};</script>'''.replace('DATA',data)
   (out/'matching_map.html').write_text(html)
