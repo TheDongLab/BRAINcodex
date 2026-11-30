@@ -359,8 +359,7 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
     suffix='_full_range' if full else ''
     fig.savefig(out/f'{dataset}_{tissue}_tdp43_lof_zscore{suffix}.png',dpi=170);plt.close(fig)
 # Compare cryptic junction fraction and cryptic RPM against ordered pTDP-43.
-# RPM_TOTALS optional TSV original_tissue, sample, mapped_reads. Otherwise
-# use flagstat primary + supplementary (samtools view -F 0x100 convention).
+# RPM_TOTALS optional TSV original_tissue, sample, mapped_reads. Otherwise use flagstat primary + supplementary (samtools view -F 0x100 convention).
 # Missing or invalid denominators are audited.
 rpm_file=os.environ.get('RPM_TOTALS','')
 rpm_index={}; rpm_errors=[]
@@ -377,9 +376,7 @@ if rpm_file:
       if not math.isfinite(value) or value<=0: raise ValueError('mapped_reads must be finite and positive for '+str(key))
       rpm_index[key]=value
 else:
-  # Match existing QTL convention: samtools view -F 0x100 -c counts
-  # primary plus supplementary records, excluding secondary alignments.
-  # samtools flagstat reports primary and supplementary separately.
+  # Match existing QTL convention: samtools view -F 0x100 -c counts primary plus supplementary records, excluding secondary alignments. samtools flagstat reports primary and supplementary separately.
   for item in linked:
     key=(item['original_tissue'],item['sample'])
     if key in rpm_index: continue
@@ -437,13 +434,38 @@ for tissue,cell,gene in sorted({(r['tissue'],r['cell_type'],r['gene']) for r in 
   fig.savefig(out/f'{tissue}_{cell}_{gene}_psi_vs_rpm.png',dpi=170);plt.close(fig)
 write('psi_rpm_correlations.tsv',correlation_rows,['tissue','cell_type','gene','measure','n_selected','n_paired','rho','pvalue','n_absent','n_sparse','n_moderate','n_frequent','method'])
 
-# Five-tissue pooled descriptive plots; each dot is a subject-tissue RNA sample.
-# A subject can contribute more than one tissue: do not compute naive p-values.
+# Five-tissue plots: one sample per subject for each gene and pathology type.
+# Select from all linked samples, not the earlier event-specific selections.
+# Eligibility uses measurable fraction/RPM and unambiguous same-tissue labels.
+# Sort by exact RNA/pathology match, then greatest total competing-junction depth; deterministic tie breaks use sample ID and tissue names, not pathology or PSI.
 pooled_tissues=['Cerebellum','Frontal_Cortex','Motor_Cortex','Cervical_Spinal_Cord','Lumbar_Spinal_Cord']
-pooled_rows=[]
-for cell,gene in sorted({(r['cell_type'],r['gene']) for r in corr_input if r['tissue'] in pooled_tissues}):
-  eligible=[r for r in corr_input if r['tissue'] in pooled_tissues and r['cell_type']==cell and r['gene']==gene and r['cryptic_rpm']!='']
-  nsubjects=len({r['subject_id'] for r in eligible if r['subject_id']})
+pooled_rows=[]; pooled_audit=[]; pooled_candidates=[]
+conflict_groups=defaultdict(set)
+for r in linked:
+  if r['tissue'] in pooled_tissues and r.get('subject_id'):
+    for cell in ('neuronal','glial'):
+      if r.get('tdp43_'+cell) in categories: conflict_groups[(cell,r['subject_id'],r['tissue'])].add(r['tdp43_'+cell])
+for r in linked:
+  if r['tissue'] not in pooled_tissues or not r.get('subject_id'): continue
+  for cell in ('neuronal','glial'):
+    category=r.get('tdp43_'+cell,'')
+    if category not in categories or len(conflict_groups[(cell,r['subject_id'],r['tissue'])])!=1: continue
+    for g in ('unc13a','stmn2','synj2','phf2'):
+      fraction=r.get(g+'_cryptic_fraction','');denom=rpm_index.get((r['original_tissue'],r['sample']))
+      if fraction=='' or denom is None: continue
+      crypt=event_reads(r,g)
+      pooled_candidates.append(dict(tissue=r['tissue'],original_tissue=r['original_tissue'],cell_type=cell,gene=g.upper(),subject_id=r['subject_id'],sample=r['sample'],category=category,pathology_match=r['pathology_match'],junction_depth=int(r[g+'_junction_depth']),cryptic_fraction=float(fraction),cryptic_rpm=crypt*1e6/denom))
+for cell in ('neuronal','glial'):
+ for gene in ('UNC13A','STMN2','SYNJ2','PHF2'):
+  candidates=[r for r in pooled_candidates if r['cell_type']==cell and r['gene']==gene]
+  subject_groups=defaultdict(list)
+  for r in candidates: subject_groups[r['subject_id']].append(r)
+  eligible=[]
+  for subject,rr in sorted(subject_groups.items()):
+    ranked=sorted(rr,key=lambda r:(r['pathology_match']!='exact_sample',-r['junction_depth'],r['sample'],r['original_tissue'],r['tissue']))
+    chosen=ranked[0]; eligible.append(chosen)
+    for rank,r in enumerate(ranked,1): pooled_audit.append(dict(r,selection_rank=rank,selection_status='selected' if rank==1 else 'not_selected',candidate_count=len(ranked)))
+  nsubjects=len(eligible)
   fig,axes=plt.subplots(1,2,figsize=(13,5.7),constrained_layout=True)
   gene_color={'UNC13A':'#487895','STMN2':'#df8855','SYNJ2':'#9d72af','PHF2':'#c6a345'}[gene]
   markers={'Cerebellum':'o','Frontal_Cortex':'s','Motor_Cortex':'^','Cervical_Spinal_Cord':'D','Lumbar_Spinal_Cord':'v'}
@@ -451,7 +473,7 @@ for cell,gene in sorted({(r['cell_type'],r['gene']) for r in corr_input if r['ti
   for ax,measure,title,label,factor in zip(axes,['cryptic_fraction','cryptic_rpm'],['Cryptic junction fraction','Cryptic junction RPM'],['Cryptic fraction (%)','Cryptic junction reads per million\nnonsecondary alignments'],[100,1]):
     values=[r[measure] for r in eligible]; labels=[order[r['category']] for r in eligible]
     rho=float(spearmanr(values,labels).statistic) if len(values)>=3 and len(set(values))>1 and len(set(labels))>1 else None
-    pooled_rows.append(dict(cell_type=cell,gene=gene,measure=measure,n_samples=len(eligible),n_subjects=nsubjects,rho=rho if rho is not None else '',method='Pooled descriptive Spearman; repeated subjects; no p-value'))
+    pooled_rows.append(dict(cell_type=cell,gene=gene,measure=measure,n_samples=len(eligible),n_subjects=nsubjects,rho=rho if rho is not None else '',method='Pooled descriptive Spearman; one sample per subject; no p-value'))
     ax.set_title(title+'\n'+('Descriptive Spearman ρ = '+f'{rho:.2f}' if rho is not None else 'Spearman ρ unavailable'),fontsize=11)
     for i,cat in enumerate(categories):
       values=[r[measure]*factor for r in eligible if r['category']==cat]
@@ -465,9 +487,10 @@ for cell,gene in sorted({(r['cell_type'],r['gene']) for r in corr_input if r['ti
     if not eligible: ax.text(.5,.5,'No paired PSI and RPM data',ha='center',va='center',transform=ax.transAxes)
   from matplotlib.lines import Line2D
   fig.legend(handles=[Line2D([0],[0],marker=markers[t],color='none',markerfacecolor='#666666',markeredgecolor='#666666',label=t.replace('_',' '),markersize=5) for t in pooled_tissues],loc='lower center',ncol=3,frameon=False,fontsize=8)
-  fig.suptitle('Five tissues combined | '+cell.title()+' | '+gene+'\n'+str(len(eligible))+' sample–tissue observations; '+str(nsubjects)+' unique subjects',fontsize=12)
+  fig.suptitle('Five tissues combined | '+cell.title()+' | '+gene+'\n'+str(nsubjects)+' subjects; one sample per subject',fontsize=12)
   fig.savefig(out/f'five_tissues_pooled_{cell}_{gene}_psi_vs_rpm.png',dpi=170,bbox_inches='tight');plt.close(fig)
 write('psi_rpm_five_tissues_pooled.tsv',pooled_rows,['cell_type','gene','measure','n_samples','n_subjects','rho','method'])
+write('psi_rpm_pooled_sample_selection.tsv',pooled_audit,['cell_type','gene','subject_id','sample','tissue','original_tissue','category','pathology_match','junction_depth','cryptic_fraction','cryptic_rpm','candidate_count','selection_rank','selection_status'])
 with (out/'issues.tsv').open('w') as f:
   w=csv.writer(f,delimiter='\t');w.writerow(['file','issue']);w.writerows(issues)
 print('Output:',out,'samples:',len(rows),'issues:',len(issues),'minimum circ reads:',mincirc,'minimum competing junction reads:',minj)
