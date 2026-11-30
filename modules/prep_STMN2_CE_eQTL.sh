@@ -1,0 +1,112 @@
+#!/bin/bash
+#SBATCH --job-name=prep_STMN2_CE_eQTL
+#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/prep_STMN2_CE_eQTL.out
+#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/prep_STMN2_CE_eQTL.err
+#SBATCH --partition=day
+#SBATCH --time=12:00:00
+#SBATCH --cpus-per-task=1
+#SBATCH --mem=16G
+
+set -euo pipefail
+
+# Usage: sbatch prep_STMN2_CE_eQTL.sh [tissue] [minimum_depth]
+# SAMPLE_AUDIT must provide a verified donor-to-RNA-sample mapping and tissue_status.
+
+export EXPERIMENT="${EXPERIMENT:-target_ALS}"
+export TISSUE="${1:-Lumbar_Spinal_Cord}"
+export MIN_JUNCTION_READS="${2:-10}"
+export BASE="${BASE:-$HOME/donglab/data/$EXPERIMENT}"
+export INPUT_DIR="${INPUT_DIR:-$BASE/$TISSUE/eQTL}"
+export OUTDIR="${OUTDIR:-$INPUT_DIR/STMN2_CE_results}"
+export SAMPLE_AUDIT="${SAMPLE_AUDIT:-$BASE/QTL/STMN2_interaction_scores/lumbar_stmn2_sample_audit.tsv}"
+export JUNCTION_TABLE="${JUNCTION_TABLE:-$BASE/QTL/tdp43_cryptic_splicing_events/sample_cryptic_splicing.tsv}"
+if [[ "$EXPERIMENT" != target_ALS || "$TISSUE" != Lumbar_Spinal_Cord ]]; then
+    echo 'ERROR: Only the verified Target ALS lumbar mapping is supported currently. Other tissues and Answer ALS require a validated sample mapping and tissue-specific configuration.' >&2; exit 1
+fi
+if [[ ! "$MIN_JUNCTION_READS" =~ ^[1-9][0-9]*$ ]]; then echo 'ERROR: minimum depth must be a positive integer' >&2; exit 1; fi
+python3 - <<'PY'
+import csv, math, os, statistics, tempfile
+from pathlib import Path
+
+base=Path(os.environ['INPUT_DIR']); out=Path(os.environ['OUTDIR']); tissue=os.environ['TISSUE']; cutoff=int(os.environ['MIN_JUNCTION_READS'])
+if out.exists(): raise SystemExit(f'Output directory exists; choose a new OUTDIR: {out}')
+out.parent.mkdir(parents=True,exist_ok=True)
+paths={k:base/v for k,v in {'snp':f'snp_{tissue}.txt','expression':f'expression_{tissue}.txt','covariates':f'covariates_{tissue}_encoded.txt'}.items()}
+for p in [*paths.values(),Path(os.environ['SAMPLE_AUDIT']),Path(os.environ['JUNCTION_TABLE']),base/'gene_location.txt',base/'snp_location.txt']:
+ if not p.is_file(): raise SystemExit(f'Missing file: {p}')
+def read_tsv(p):
+ with p.open(newline='') as f: return list(csv.DictReader(f,delimiter='\t'))
+def norm(s): return s.strip().replace('-','_')
+audit=read_tsv(Path(os.environ['SAMPLE_AUDIT']))
+required={'donor','sample','tissue_status'}
+if not audit or not required.issubset(audit[0]): raise SystemExit('SAMPLE_AUDIT requires donor, sample, tissue_status columns')
+bydonor={}
+for r in audit:
+ d=r['donor'].strip(); sample=r['sample'].strip()
+ if not d or not sample or d in bydonor: raise SystemExit(f'Invalid or duplicate donor in sample audit: {d}')
+ bydonor[d]=r
+junctions={}
+for r in read_tsv(Path(os.environ['JUNCTION_TABLE'])):
+ if r['dataset']!=os.environ['EXPERIMENT'] or r['tissue']!=tissue: continue
+ k=norm(r['sample'])
+ if k in junctions: raise SystemExit(f'Duplicate junction sample ID: {k}')
+ junctions[k]=r
+headers={}
+for name,p in paths.items():
+ with p.open() as f: headers[name]=f.readline().rstrip('\r\n').split('\t')
+ h=headers[name][1:]
+ if not h or len(set(h))!=len(h): raise SystemExit(f'Empty or duplicate donor header: {p}')
+if not (headers['snp'][1:]==headers['expression'][1:]==headers['covariates'][1:]): raise SystemExit('Original SNP, expression and covariate donor order differs')
+donors=headers['expression'][1:]
+if set(donors)!=set(bydonor): raise SystemExit('Sample audit donor set does not match prepared expression donors')
+rows=[]
+for d in donors:
+ m=bydonor[d]; j=junctions.get(norm(m['sample'])); status='eligible'
+ c=n=depth=None
+ if m['tissue_status']!='lumbar': status='non_lumbar_or_unverified_tissue'
+ elif j is None: status='missing_lumbar_junction_record'
+ elif j['junction_status']!='ok': status='junction_'+j['junction_status']
+ else:
+  try: c=int(j['stmn2_cryptic_reads']); n=int(j['stmn2_canonical_reads']); depth=int(j['stmn2_junction_depth'])
+  except (KeyError,ValueError): raise SystemExit(f'Invalid junction counts for {d}')
+  if min(c,n,depth)<0 or c+n!=depth: raise SystemExit(f'Inconsistent junction counts for {d}')
+  if depth<cutoff: status='below_minimum_depth'
+ rows.append(dict(donor=d,sample=m['sample'],tissue_status=m['tissue_status'],junction_status=j['junction_status'] if j else '',cryptic_reads=c,canonical_reads=n,depth=depth,fraction=c/depth if depth else None,eligible_depth5=bool(j and m['tissue_status']=='lumbar' and j['junction_status']=='ok' and depth is not None and depth>=5),eligible_depth10=bool(j and m['tissue_status']=='lumbar' and j['junction_status']=='ok' and depth is not None and depth>=10),status=status))
+selected=[r for r in rows if r['status']=='eligible']; vals=[r['fraction'] for r in selected]
+if len(vals)<3: raise SystemExit('Too few eligible donors')
+mean=statistics.mean(vals); sd=statistics.stdev(vals)
+if not math.isfinite(sd) or sd<=0: raise SystemExit('STMN2 fraction has zero or invalid variance')
+for r in selected: r['STMN2_z']=(r['fraction']-mean)/sd
+keep=[r['donor'] for r in selected]; indexes=[headers['snp'].index(d) for d in keep]
+# Write in a temporary sibling directory and publish only when all files are complete.
+staging=Path(tempfile.mkdtemp(prefix='.stmn2_prep_',dir=out.parent))
+def write_table(name,fields,data):
+ with (staging/name).open('w',newline='') as f:
+  w=csv.DictWriter(f,fieldnames=fields,delimiter='\t',extrasaction='ignore');w.writeheader();w.writerows(data)
+write_table('sample_audit.tsv',list(rows[0]),rows)
+write_table('stmn2_scores.tsv',['donor','sample','cryptic_reads','canonical_reads','depth','fraction','STMN2_z'],selected)
+summary=[]
+for threshold in [5,10]:
+ eligible=[r for r in rows if r[f'eligible_depth{threshold}']]
+ summary.append(dict(minimum_depth=threshold,n_eligible=len(eligible),n_positive=sum(r['cryptic_reads']>0 for r in eligible),n_zero=sum(r['cryptic_reads']==0 for r in eligible),total_donors=len(rows)))
+write_table('depth_5_vs_10_audit.tsv',list(summary[0]),summary)
+write_table('score_parameters.tsv',['minimum_depth','n_donors','fraction_mean','fraction_sample_sd'],[dict(minimum_depth=cutoff,n_donors=len(selected),fraction_mean=mean,fraction_sample_sd=sd)])
+for name,src in paths.items():
+ dest=staging/src.name
+ with src.open() as inf, dest.open('w') as outf:
+  header=inf.readline().rstrip('\r\n').split('\t'); outf.write('\t'.join([header[0],*keep])+'\n')
+  covnames=[]
+  for line_no,line in enumerate(inf,2):
+   fields=line.rstrip('\r\n').split('\t')
+   if len(fields)!=len(header): raise SystemExit(f'{src}: wrong column count on line {line_no}')
+   if name=='covariates': covnames.append(fields[0])
+   outf.write('\t'.join([fields[0]]+[fields[i] for i in indexes])+'\n')
+  if name=='covariates':
+   if covnames.count('is_als')!=1 or 'STMN2_z' in covnames: raise SystemExit('Expected exactly one is_als row and no existing STMN2_z row')
+   outf.write('STMN2_z\t'+'\t'.join(format(r['STMN2_z'],'.17g') for r in selected)+'\n')
+for name in ['gene_location.txt','snp_location.txt']:
+ (staging/name).symlink_to((base/name).resolve())
+staging.rename(out)
+print(f'Prepared {len(selected)} donors, depth >= {cutoff}; mean={mean:.8g}, sd={sd:.8g}; output: {out}')
+for s in summary: print(s)
+PY
