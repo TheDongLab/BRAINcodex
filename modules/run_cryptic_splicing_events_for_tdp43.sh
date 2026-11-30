@@ -245,11 +245,8 @@ for tissue in sorted({r['tissue'] for r in linked}):
   fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_combined_detection.png',dpi=170,bbox_inches='tight');plt.close(fig)
 write('tdp43_selected_subject_samples.tsv',selected_samples,['tissue','original_tissue','cell_type','gene','subject_id','sample','category','junction_depth','pathology_match','candidate_samples'])
 write('tdp43_mean_cryptic_reads.tsv',summary,['tissue','cell_type','category','gene','n','mean_cryptic_reads','sum_cryptic_reads'])
-# Brown-style exploratory burden: standardize each gene within dataset/tissue
-# using neuronal pTDP-43 absent samples (iPSC: all samples); sum only complete
-# event profiles: two for Answer ALS iPSC motor neurons, four otherwise.
-# These cohort-derived scores are descriptive, not a
-# held-out prediction model. Means and sample SDs are exported for audit.
+# Brown-style exploratory burden: standardize each gene within dataset/tissue using neuronal pTDP-43 absent samples (iPSC: all samples); sum only complete event profiles: two for Answer ALS iPSC motor neurons, four otherwise.
+# These cohort-derived scores are descriptive, not a held-out prediction model. Means and sample SDs are exported for audit.
 genes=['unc13a','stmn2','synj2','phf2']
 reference=[]; score_rows=[]
 def score_fraction(r,gene):
@@ -297,8 +294,7 @@ rng=random.Random(43)
 for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
   cohort=[r for r in score_rows if r['dataset']==dataset and r['tissue']==tissue]
   complete=[r for r in cohort if r['score_status'] in ('complete','partial')]
-  # STMN2 uses every sample with a valid STMN2 Z score, independently of
-  # whether the other panel events are measurable.
+  # STMN2 uses every sample with a valid STMN2 Z score, independently of whether the other panel events are measurable.
   stmn=[r for r in cohort if r['stmn2_z']!='']
   fig_st,ax_st=plt.subplots(1,2,figsize=(11,4.5),constrained_layout=True)
   if stmn:
@@ -321,8 +317,7 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
   fig_st.suptitle(dataset+' | '+tissue+' — STMN2 ('+ref_label+')')
   fig_st.savefig(out/f'{dataset}_{tissue}_stmn2_zscore.png',dpi=170);plt.close(fig_st)
   # Two views of identical scores: a readable central range and the full range.
-  # Limits are determined per tissue using the 2.5th and 97.5th percentiles,
-  # with zero included. Box statistics always use all observations.
+  # Limits are determined per tissue using the 2.5th and 97.5th percentiles, with zero included. Box statistics always use all observations.
   vals=[r['tdp43_lof_zmean'] for r in complete]
   ipsc=dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron'
   if vals:
@@ -441,6 +436,38 @@ for tissue,cell,gene in sorted({(r['tissue'],r['cell_type'],r['gene']) for r in 
   fig.suptitle(tissue.replace('_',' ')+' | '+cell.title()+' | '+gene+'\nSame subjects for both measures (n='+str(len(paired))+')',fontsize=13)
   fig.savefig(out/f'{tissue}_{cell}_{gene}_psi_vs_rpm.png',dpi=170);plt.close(fig)
 write('psi_rpm_correlations.tsv',correlation_rows,['tissue','cell_type','gene','measure','n_selected','n_paired','rho','pvalue','n_absent','n_sparse','n_moderate','n_frequent','method'])
+
+# Five-tissue pooled descriptive plots; each dot is a subject-tissue RNA sample.
+# A subject can contribute more than one tissue: do not compute naive p-values.
+pooled_tissues=['Cerebellum','Frontal_Cortex','Motor_Cortex','Cervical_Spinal_Cord','Lumbar_Spinal_Cord']
+pooled_rows=[]
+for cell,gene in sorted({(r['cell_type'],r['gene']) for r in corr_input if r['tissue'] in pooled_tissues}):
+  eligible=[r for r in corr_input if r['tissue'] in pooled_tissues and r['cell_type']==cell and r['gene']==gene and r['cryptic_rpm']!='']
+  nsubjects=len({r['subject_id'] for r in eligible if r['subject_id']})
+  fig,axes=plt.subplots(1,2,figsize=(13,5.7),constrained_layout=True)
+  gene_color={'UNC13A':'#487895','STMN2':'#df8855','SYNJ2':'#9d72af','PHF2':'#c6a345'}[gene]
+  markers={'Cerebellum':'o','Frontal_Cortex':'s','Motor_Cortex':'^','Cervical_Spinal_Cord':'D','Lumbar_Spinal_Cord':'v'}
+  plot_rng=random.Random(43)
+  for ax,measure,title,label,factor in zip(axes,['cryptic_fraction','cryptic_rpm'],['Cryptic junction fraction','Cryptic junction RPM'],['Cryptic fraction (%)','Cryptic junction reads per million\nnonsecondary alignments'],[100,1]):
+    values=[r[measure] for r in eligible]; labels=[order[r['category']] for r in eligible]
+    rho=float(spearmanr(values,labels).statistic) if len(values)>=3 and len(set(values))>1 and len(set(labels))>1 else None
+    pooled_rows.append(dict(cell_type=cell,gene=gene,measure=measure,n_samples=len(eligible),n_subjects=nsubjects,rho=rho if rho is not None else '',method='Pooled descriptive Spearman; repeated subjects; no p-value'))
+    ax.set_title(title+'\n'+('Descriptive Spearman ρ = '+f'{rho:.2f}' if rho is not None else 'Spearman ρ unavailable'),fontsize=11)
+    for i,cat in enumerate(categories):
+      values=[r[measure]*factor for r in eligible if r['category']==cat]
+      if values:
+        ax.boxplot([values],positions=[i],widths=.5,showfliers=False,patch_artist=True,boxprops=dict(facecolor=gene_color,edgecolor=gene_color,alpha=.35),medianprops=dict(color='black'),whiskerprops=dict(color=gene_color),capprops=dict(color=gene_color))
+      for t in pooled_tissues:
+        v=[r[measure]*factor for r in eligible if r['category']==cat and r['tissue']==t]
+        if v: ax.scatter([i+plot_rng.uniform(-.15,.15) for _ in v],v,s=22,color=gene_color,alpha=.65,marker=markers[t],zorder=3)
+    ax.set_xticks(range(4));ax.set_xticklabels([c+'\n(n='+str(sum(r['category']==c for r in eligible))+')' for c in categories],fontsize=9)
+    ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel(label);ax.grid(axis='y',alpha=.2);ax.set_axisbelow(True)
+    if not eligible: ax.text(.5,.5,'No paired PSI and RPM data',ha='center',va='center',transform=ax.transAxes)
+  from matplotlib.lines import Line2D
+  fig.legend(handles=[Line2D([0],[0],marker=markers[t],color='none',markerfacecolor='#666666',markeredgecolor='#666666',label=t.replace('_',' '),markersize=5) for t in pooled_tissues],loc='lower center',ncol=3,frameon=False,fontsize=8)
+  fig.suptitle('Five tissues combined | '+cell.title()+' | '+gene+'\n'+str(len(eligible))+' sample–tissue observations; '+str(nsubjects)+' unique subjects',fontsize=12)
+  fig.savefig(out/f'five_tissues_pooled_{cell}_{gene}_psi_vs_rpm.png',dpi=170,bbox_inches='tight');plt.close(fig)
+write('psi_rpm_five_tissues_pooled.tsv',pooled_rows,['cell_type','gene','measure','n_samples','n_subjects','rho','method'])
 with (out/'issues.tsv').open('w') as f:
   w=csv.writer(f,delimiter='\t');w.writerow(['file','issue']);w.writerows(issues)
 print('Output:',out,'samples:',len(rows),'issues:',len(issues),'minimum circ reads:',mincirc,'minimum competing junction reads:',minj)
