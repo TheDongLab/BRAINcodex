@@ -72,8 +72,21 @@ else
     FILE_PREFIX="${TISSUE_DIR}"
 fi
 
+# STMN2 uses separately prepared, aligned matrices. Existing defaults are unchanged.
+INTERACTION_VARIABLE="${INTERACTION_VARIABLE:-is_als}"
+export INTERACTION_VARIABLE
+if [[ "$INTERACTION_VARIABLE" != is_als && "$INTERACTION_VARIABLE" != STMN2_z ]]; then echo "ERROR: Unsupported INTERACTION_VARIABLE" >&2; exit 1; fi
+if [[ "$INTERACTION_VARIABLE" == STMN2_z ]]; then
+    if [[ "$RUN_TYPE" != interaction || "$MODE" != gene || -n "$SUB_DIR" ]]; then echo "ERROR: STMN2_z requires gene interaction mode and no subdirectory argument" >&2; exit 1; fi
+    if [[ "$EXPERIMENT" != target_ALS || "$TISSUE_DIR" != Lumbar_Spinal_Cord ]]; then echo "ERROR: Only the validated Target ALS lumbar STMN2 inputs are supported" >&2; exit 1; fi
+    INDIR="$BASE/$TISSUE_DIR/eQTL/STMN2_CE_results"
+fi
+
 # Separate output directory based on run type to prevent overwrites
-if [ "$RUN_TYPE" == "interaction" ]; then
+if [ "$INTERACTION_VARIABLE" == "STMN2_z" ]; then
+    OUTDIR="$INDIR/interaction_results"
+    if [ -e "$OUTDIR" ]; then echo "ERROR: STMN2 output directory already exists: $OUTDIR" >&2; exit 1; fi
+elif [ "$RUN_TYPE" == "interaction" ]; then
     OUTDIR="$INDIR/interaction_results"
 else
     OUTDIR="$INDIR/results"
@@ -134,6 +147,29 @@ if [ "$RUN_TYPE" == "interaction" ]; then
 else
     Rscript "$PIPELINE/_eQTL.R" \
         "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" "$OUTPUT_PREFIX" "$GENE_LOC" "$SNP_LOC"
+fi
+
+# STMN2: use strict FDR output; the legacy postprocessor falls back to nominal
+# hits in a file labeled FDR, which is not appropriate for this mode.
+if [ "$INTERACTION_VARIABLE" = STMN2_z ]; then
+    Rscript - "$CIS_FILE" "$SNP_LOC" "$GENE_LOC" "$OUTPUT_PREFIX" "$FDR_THRESH" <<'RSTMN2'
+suppressPackageStartupMessages(library(data.table))
+a <- commandArgs(TRUE); x <- fread(a[1]); snp <- fread(a[2]); gene <- fread(a[3]); prefix <- a[4]; threshold <- as.numeric(a[5])
+setnames(snp,c("snpid","chr","pos")); setnames(gene,c("geneid","gene_chr","gene_start","gene_end"))
+if ("SNP" %in% names(x)) setnames(x,"SNP","snpid")
+if ("gene" %in% names(x)) setnames(x,"gene","geneid")
+x <- merge(x,snp,by="snpid",all.x=TRUE); x <- merge(x,gene,by="geneid",all.x=TRUE)
+y <- x[!is.na(FDR) & FDR < threshold]; y <- y[order(`p-value`)]
+fwrite(x,paste0(prefix,".full_annotated.txt"),sep="\t")
+fwrite(y,paste0(prefix,".FDR",threshold,".txt"),sep="\t")
+fwrite(y[!duplicated(geneid)],paste0(prefix,".lead_snps.txt"),sep="\t")
+fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
+message("STMN2 FDR-significant pairs: ",nrow(y))
+RSTMN2
+    echo "[STMN2] Generating continuous-score plots for FDR-significant pairs..."
+    Rscript "$PIPELINE/_eQTL_boxplot_LINEAR_CROSS.R" "${OUTPUT_PREFIX}.top_for_boxplot.txt" "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" "$SNP_LOC" "$OUTDIR" "$FILE_PREFIX"
+    echo "STMN2 run complete: $OUTDIR"
+    exit 0
 fi
 
 # ── Step 2: Post-processing ──────────────────────────────────────────
