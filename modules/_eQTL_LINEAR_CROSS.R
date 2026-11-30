@@ -71,13 +71,16 @@ message("## Evaluating minor allele carrier distributions across case/control sp
 
 full_cov_matrix <- as.matrix(cvrt)
 cov_names = rownames(full_cov_matrix)
-interaction_idx = which(cov_names == "is_als")
-
-if(length(interaction_idx) == 0) {
-    stop("Error: Could not find 'is_als' in the row headers of your covariate file!")
-}
-
-is_als_vec <- as.numeric(full_cov_matrix[interaction_idx, ])
+interaction_variable <- Sys.getenv("INTERACTION_VARIABLE", "is_als")
+if (!interaction_variable %in% c("is_als", "STMN2_z")) stop("Unsupported INTERACTION_VARIABLE")
+interaction_idx <- which(cov_names == interaction_variable)
+if (length(interaction_idx) != 1L) stop("Interaction covariate must occur exactly once: ", interaction_variable)
+interaction_values <- as.numeric(full_cov_matrix[interaction_idx, ])
+if (any(!is.finite(interaction_values)) || sd(interaction_values) == 0) stop("Interaction covariate must be finite and vary")
+if (interaction_variable == "STMN2_z" && sum(cov_names == "is_als") != 1L) stop("STMN2 mode requires additive is_als")
+if (interaction_variable == "is_als") {
+if (!all(interaction_values %in% c(0, 1))) stop("is_als must be binary")
+is_als_vec <- interaction_values
 
 # Scan through Slices of the Genotype matrix to flag valid SNPs efficiently
 keep_snps_vector <- c()
@@ -112,6 +115,12 @@ snps$RowReorder(which(keep_snps_vector))
 
 message(paste("## Filter Complete: Dropped", sum(!keep_snps_vector), "volatile SNPs."))
 message(paste("## Retained", sum(keep_snps_vector), "statistically stable SNPs for interaction engines."))
+} else {
+  # Retain all prepared SNPs; inspect allele counts and genotype-by-score support downstream.
+  # No diagnosis-stratified exclusion is appropriate as a default for this model.
+  message("## STMN2_z mode: no diagnosis-stratified genotype filter applied")
+}
+
 
 
 # ==============================================================================
@@ -123,7 +132,7 @@ message(paste("## Retained", sum(keep_snps_vector), "statistically stable SNPs f
 # 2. cvrt.shared: Contains variables to control for additively (Sex, Age, PCs)
 # ==============================================================================
 
-message("## Separating interaction variable (is_als) from main additive covariates...")
+message("## Separating interaction variable: ", interaction_variable)
 
 # Create a container holding exclusively the interaction row
 cvrt_interaction = SlicedData$new()
@@ -140,7 +149,7 @@ cvrt_to_adjust = cvrt_additive
 
 # ==============================================================================
 
-message("## Combining background covariates and setting 'is_als' as the last row...")
+message("## Combining background covariates and setting interaction variable as the last row...")
 
 # 1. Convert SlicedData objects to standard R matrices
 mat_adjust <- as.matrix(cvrt_to_adjust)
