@@ -110,7 +110,40 @@ if (experiment == "answer_ALS") {
 
 
 if (anyNA(als_vals) || !all(als_vals %in% c(0,1))) stop("Invalid ALS status")
-if (Sys.getenv("INTERACTION_VARIABLE", "is_als") != "is_als") stop("This plotter currently supports diagnosis interaction only; STMN2 requires a continuous-score plot")
+interaction_variable <- Sys.getenv("INTERACTION_VARIABLE", "is_als")
+if (!interaction_variable %in% c("is_als", "STMN2_z")) stop("Unsupported interaction variable")
+if (interaction_variable == "STMN2_z") {
+  first <- names(cov_mat)[1]
+  zrow <- cov_mat[get(first) == "STMN2_z", ]
+  if (nrow(zrow) != 1) stop("Exactly one STMN2_z row is required")
+  z <- as.numeric(unlist(zrow[, -1, with=FALSE], use.names=FALSE))
+  if (any(!is.finite(z)) || sd(z) == 0) stop("Invalid STMN2_z")
+  output <- file.path(out_dir, paste0(tissue, "_STMN2_interaction_plots.pdf"))
+  pdf(output, width=8, height=6)
+  n_plot <- 0L
+  for (i in seq_len(nrow(pairs))) {
+    gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
+    er <- expr_mat[geneid == gene]; sr <- snp_mat[snpid == snp]; a <- alleles[snpid == snp]
+    if (nrow(er)!=1 || nrow(sr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1],a$alt[1]))) next
+    expression <- as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
+    genotype <- as.numeric(unlist(sr[, -1, with=FALSE], use.names=FALSE))
+    if (a$counted[1] == a$ref[1]) genotype <- 2-genotype
+    good <- is.finite(expression) & is.finite(genotype) & is.finite(z)
+    if (sum(good)<5) next
+    # This descriptive plot does not reproduce the covariate-adjusted Matrix eQTL fit.
+    x <- z[good]; y <- expression[good]; g <- genotype[good]; status <- als_vals[good]
+    groups <- ifelse(abs(g)<.1, 0, ifelse(abs(g-1)<.1, 1, ifelse(abs(g-2)<.1, 2, NA)))
+    if (anyNA(groups)) { message("Skipping ",snp,"; genotypes are not hard calls 0/1/2"); next }
+    cols <- c("#1b6ca8", "#dd7a21", "#8b4ca5")
+    plot(x,y,col=cols[groups+1],pch=ifelse(status==1,16,1),xlab="STMN2 cryptic fraction (cohort z-score)",ylab=phenotype_label,main=paste(pairs$gene_symbol[i],"|",snp),sub="Descriptive unadjusted fits; QTL inference is covariate-adjusted")
+    for (k in 0:2) { use <- groups==k; if (sum(use)>=3 && length(unique(x[use]))>=2) abline(lm(y[use] ~ x[use]),col=cols[k+1],lwd=2) }
+    legend("topright",legend=paste0(c("Ref/Ref","Het","Hom Alt")," (n=",tabulate(groups+1,nbins=3),")"),col=cols,pch=16,bty="n",cex=.8)
+    legend("bottomright",legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.8)
+    n_plot <- n_plot+1L
+  }
+  dev.off(); message("STMN2 interaction plots: ",n_plot); quit(status=0)
+}
+
 
 run_plotting <- function(pdf_path, use_status_colors=FALSE) {
   pdf(pdf_path, width=14, height=5.5)
