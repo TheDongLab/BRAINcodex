@@ -232,7 +232,7 @@ if (interaction_variable == "STMN2_z") {
     gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
     er <- expr_mat[geneid == gene]; sr <- snp_mat[snpid == snp]; a <- alleles[snpid == snp]
     if (nrow(er)!=1 || nrow(sr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1], a$alt[1]))) next
-    y <- if (display_type=="TPM") as.numeric(tpm_matrix[sub("\\.[0-9]+$", "",gene),]) else as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
+    y <- if (display_type=="TPM") log10(as.numeric(tpm_matrix[sub("\\.[0-9]+$", "",gene),]) + 1) else as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
     g <- as.numeric(unlist(sr[, -1, with=FALSE], use.names=FALSE))
     if (a$counted[1] == a$ref[1]) g <- 2-g
     good <- is.finite(y) & is.finite(g) & is.finite(z)
@@ -247,7 +247,7 @@ if (interaction_variable == "STMN2_z") {
     set.seed(i); dx <- runif(length(y),-.09,.09); dy <- diff(range(y)); jy <- if (dy>0) runif(length(y),-.006*dy,.006*dy) else rep(0,length(y))
     par(mar=c(9,4.5,4,11), xpd=FALSE)
     # Separate translucent Tukey boxplots for each genotype and read-count group.
-    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="", ylab=if (display_type=="TPM") "Gene expression (TPM)" else "Expression (inverse-normal score)", main=paste(pairs$gene_symbol[i],"|",snp))
+    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="", ylab=if (display_type=="TPM") "Gene expression (log10(TPM + 1))" else "Gene expression (rank-based inverse-normal score)", main=paste(pairs$gene_symbol[i],"|",snp))
     axis(1,at=1:3,labels=FALSE)
     # Draw each line separately below the panel; multiline mtext can overlap its border.
     genotype_labels <- c("Ref/Ref", "Het", "Hom Alt")
@@ -282,7 +282,7 @@ if (interaction_variable == "STMN2_z") {
     legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
     legend("topright",inset=c(-.34,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
     mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.53)
-    caption <- if (display_type=="TPM") "TPM from matched RNA samples; p and beta from inverse-normal expression model" else "Expression: per-gene rank-based inverse-normal transformation across source-matrix samples"
+    caption <- if (display_type=="TPM") "log10(TPM + 1) from matched RNA samples; p and beta from inverse-normal expression model" else "Expression: per-gene rank-based inverse-normal transformation across source-matrix samples"
     mtext(caption,side=1,line=7.2,cex=.58)
     n_cat <- n_cat+1L
   }
