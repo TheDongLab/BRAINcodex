@@ -123,6 +123,20 @@ message(paste("## Retained", sum(keep_snps_vector), "statistically stable SNPs f
 
 
 
+# STMN2-only expression eligibility filter; applied before testing and FDR.
+if (interaction_variable == "STMN2_z") {
+    eligibility_file <- Sys.getenv("STMN2_GENE_AUDIT", "")
+    if (!nzchar(eligibility_file) || !file.exists(eligibility_file)) stop("STMN2_GENE_AUDIT is required")
+    eligibility <- read.delim(eligibility_file, stringsAsFactors=FALSE, check.names=FALSE)
+    if (!all(c("gene_id", "pass_filter") %in% names(eligibility)) || anyDuplicated(eligibility$gene_id) || anyNA(eligibility$pass_filter) || !all(eligibility$pass_filter %in% c(0,1))) stop("Invalid gene expression audit")
+    all_gene_ids <- rownames(as.matrix(gene))
+    if (anyDuplicated(all_gene_ids) || length(all_gene_ids)!=nrow(eligibility) || !setequal(all_gene_ids,eligibility$gene_id)) stop("Gene audit does not match expression matrix")
+    keep_genes <- which(eligibility$pass_filter[match(all_gene_ids,eligibility$gene_id)] == 1)
+    if (!length(keep_genes)) stop("No genes pass expression filter")
+    gene$RowReorder(keep_genes)
+    message("## STMN2 expression filter retained ",length(keep_genes)," / ",length(all_gene_ids)," genes")
+}
+
 # ==============================================================================
 # INTERACTION SEPARATION STEP
 # ==============================================================================
