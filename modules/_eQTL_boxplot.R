@@ -47,7 +47,7 @@ if (circ_mode) {
     pairs <- merge(pairs, annotation, by="geneid", all.x=TRUE, sort=FALSE)
     pairs[, gene_symbol := ifelse(is.na(host_gene) | host_gene == "", geneid, paste0(host_gene, " | ", geneid))]
 }
-phenotype_label <- if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Expression (Z-score)"
+phenotype_label <- if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Gene expression (rank-based inverse-normal score)"
 
 message("# Loading genomic matrices...")
 snp_mat  <- fread(snp_file, header=TRUE)
