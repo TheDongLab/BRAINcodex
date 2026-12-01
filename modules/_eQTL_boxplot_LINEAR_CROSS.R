@@ -135,10 +135,16 @@ if (interaction_variable == "STMN2_z") {
     groups <- ifelse(abs(g)<.1, 0, ifelse(abs(g-1)<.1, 1, ifelse(abs(g-2)<.1, 2, NA)))
     if (anyNA(groups)) { message("Skipping ",snp,"; genotypes are not hard calls 0/1/2"); next }
     cols <- c("#1b6ca8", "#dd7a21", "#8b4ca5")
-    plot(x,y,col=cols[groups+1],pch=ifelse(status==1,16,1),xlab="STMN2 cryptic fraction (cohort z-score)",ylab=phenotype_label,main=paste(pairs$gene_symbol[i],"|",snp),sub="Descriptive unadjusted fits; QTL inference is covariate-adjusted")
+    # Jitter is visual only; limits, fits, and counts use original observations.
+    set.seed(i); dx <- diff(range(x)); dy <- diff(range(y))
+    jx <- if (dx>0) runif(length(x),-0.006*dx,0.006*dx) else rep(0,length(x))
+    jy <- if (dy>0) runif(length(y),-0.006*dy,0.006*dy) else rep(0,length(y))
+    par(mar=c(5,4,4,12),xpd=FALSE)
+    plot(x,y,type="n",xlim=range(c(x,x+jx)),ylim=range(c(y,y+jy)),xlab="STMN2 cryptic fraction (cohort z-score)",ylab=phenotype_label,main=paste(pairs$gene_symbol[i],"|",snp),sub="Points jittered; lines descriptive and unadjusted")
+    points(x+jx,y+jy,col=cols[groups+1],pch=ifelse(status==1,16,1),cex=.8)
     for (k in 0:2) { use <- groups==k; if (sum(use)>=3 && length(unique(x[use]))>=2) abline(lm(y[use] ~ x[use]),col=cols[k+1],lwd=2) }
-    legend("topright",legend=paste0(c("Ref/Ref","Het","Hom Alt")," (n=",tabulate(groups+1,nbins=3),")"),col=cols,pch=16,bty="n",cex=.8)
-    legend("bottomright",legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.8)
+    legend("topright",inset=c(-0.31,0),xpd=NA,legend=paste0(c("Ref/Ref","Het","Hom Alt")," (n=",tabulate(groups+1,nbins=3),")"),col=cols,pch=16,bty="n",cex=.8)
+    legend("topright",inset=c(-0.31,0.25),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.8)
     n_plot <- n_plot+1L
   }
   dev.off(); message("STMN2 interaction plots: ",n_plot); quit(status=0)
