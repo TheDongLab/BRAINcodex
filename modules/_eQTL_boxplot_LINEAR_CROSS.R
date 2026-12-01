@@ -202,15 +202,37 @@ if (interaction_variable == "STMN2_z") {
 
   # Companion figure: categorized cryptic-junction counts, with genotype on x.
   # Lines connect observed means; categorical display does not change the QTL model.
-  categorical_output <- file.path(out_dir, paste0(tissue, "_STMN2_genotype_category_plots.pdf"))
+  # Recover TPM from the exact RNA samples used by the eQTL cohort.
+  if (!("sample" %in% names(scores))) stop("STMN2 score table requires sample IDs")
+  sample_keys <- gsub("-", "_", trimws(as.character(scores$sample)), fixed=TRUE)
+  if (anyNA(sample_keys) || any(!nzchar(sample_keys)) || anyDuplicated(sample_keys)) stop("Invalid or duplicated RNA sample IDs")
+  wanted_genes <- unique(sub("\\.[0-9]+$", "", as.character(pairs$geneid)))
+  tpm_matrix <- matrix(NA_real_,nrow=length(wanted_genes),ncol=length(sample_ids),dimnames=list(wanted_genes,sample_ids))
+  processed_dirs <- Sys.glob(file.path(path.expand("~/donglab/data"),experiment,"*","RNAseq","Processed"))
+  for (j in seq_along(sample_keys)) {
+    candidates <- file.path(processed_dirs,sample_keys[j],"normalization.tab")
+    candidates <- candidates[file.exists(candidates)]
+    if (length(candidates)!=1L) stop("Expected exactly one normalization.tab for ",sample_keys[j],"; found ",length(candidates))
+    tab <- fread(candidates,select=c("gene_id","TPM"),colClasses=list(character="gene_id"))
+    tab[, gene_key := sub("\\.[0-9]+$", "",gene_id)]
+    tab <- tab[gene_key %in% wanted_genes]
+    if (anyDuplicated(tab$gene_key)) stop("Duplicate unversioned gene IDs in ",candidates)
+    ix <- match(wanted_genes,tab$gene_key)
+    if (anyNA(ix)) stop("Missing requested gene(s) in ",candidates)
+    values <- suppressWarnings(as.numeric(tab$TPM[ix]))
+    if (any(!is.finite(values)) || any(values<0)) stop("Invalid TPM values in ",candidates)
+    tpm_matrix[,j] <- values
+  }
   if (!capabilities("cairo")) stop("Cairo graphics is required for the ≥ symbol in genotype plots")
+  for (display_type in c("expression", "TPM")) {
+  categorical_output <- file.path(out_dir, paste0(tissue, if (display_type=="TPM") "_STMN2_genotype_category_TPM_plots.pdf" else "_STMN2_genotype_category_plots.pdf"))
   grDevices::cairo_pdf(categorical_output, width=9, height=7, family="sans")
   n_cat <- 0L
   for (i in seq_len(nrow(pairs))) {
     gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
     er <- expr_mat[geneid == gene]; sr <- snp_mat[snpid == snp]; a <- alleles[snpid == snp]
     if (nrow(er)!=1 || nrow(sr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1], a$alt[1]))) next
-    y <- as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
+    y <- if (display_type=="TPM") as.numeric(tpm_matrix[sub("\\.[0-9]+$", "",gene),]) else as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
     g <- as.numeric(unlist(sr[, -1, with=FALSE], use.names=FALSE))
     if (a$counted[1] == a$ref[1]) g <- 2-g
     good <- is.finite(y) & is.finite(g) & is.finite(z)
@@ -223,9 +245,9 @@ if (interaction_variable == "STMN2_z") {
     labels <- paste0(labels, "\n<2: ", counts[,1], " | ≥2: ", counts[,2])
     colors <- c("#1b6ca8", "#d66a15")
     set.seed(i); dx <- runif(length(y),-.09,.09); dy <- diff(range(y)); jy <- if (dy>0) runif(length(y),-.006*dy,.006*dy) else rep(0,length(y))
-    par(mar=c(8,4.5,4,11), xpd=FALSE)
+    par(mar=c(9,4.5,4,11), xpd=FALSE)
     # Separate translucent Tukey boxplots for each genotype and read-count group.
-    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="", ylab=phenotype_label, main=paste(pairs$gene_symbol[i],"|",snp))
+    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="", ylab=if (display_type=="TPM") "Gene expression (TPM)" else "Expression (inverse-normal score)", main=paste(pairs$gene_symbol[i],"|",snp))
     axis(1,at=1:3,labels=FALSE)
     # Draw each line separately below the panel; multiline mtext can overlap its border.
     genotype_labels <- c("Ref/Ref", "Het", "Hom Alt")
@@ -244,11 +266,13 @@ if (interaction_variable == "STMN2_z") {
       segments(xpos,b[1],xpos,b[2],col=colors[k]); segments(xpos,b[4],xpos,b[5],col=colors[k])
       segments(xpos-.05,b[1],xpos+.05,b[1],col=colors[k]); segments(xpos-.05,b[5],xpos+.05,b[5],col=colors[k])
     }
-    points(groups+1+dx,y+jy,col=colors[read_group],pch=ifelse(status==1,16,1),cex=.8)
+    group_offset <- ifelse(read_group==1,-.12,.12)
+    points(groups+1+group_offset+dx,y+jy,col=colors[read_group],pch=ifelse(status==1,16,1),cex=.8)
     for (k in 1:2) {
       means <- vapply(0:2,function(gx) { yy <- y[groups==gx & read_group==k]; if(length(yy)) mean(yy) else NA_real_ },numeric(1))
-      for (j in 1:2) if (is.finite(means[j]) && is.finite(means[j+1])) segments(j,means[j],j+1,means[j+1],col=colors[k],lwd=2)
-      points(1:3,means,col=colors[k],pch=18,cex=1.1)
+      positions <- (1:3)+ifelse(k==1,-.12,.12)
+      for (j in 1:2) if (is.finite(means[j]) && is.finite(means[j+1])) segments(positions[j],means[j],positions[j+1],means[j+1],col=colors[k],lwd=2)
+      points(positions,means,col=colors[k],pch=18,cex=1.1)
     }
     res <- results[result_indices[i]]
     pv <- suppressWarnings(as.numeric(res[["p-value"]])); beta <- suppressWarnings(as.numeric(res[["beta"]]))
@@ -258,9 +282,13 @@ if (interaction_variable == "STMN2_z") {
     legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
     legend("topright",inset=c(-.34,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
     mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.53)
+    caption <- if (display_type=="TPM") "TPM from matched RNA samples; p and beta from inverse-normal expression model" else "Expression: per-gene rank-based inverse-normal transformation across source-matrix samples"
+    mtext(caption,side=1,line=7.2,cex=.58)
     n_cat <- n_cat+1L
   }
-  dev.off(); message("STMN2 genotype-category plots: ",n_cat); quit(status=0)
+  dev.off(); message("STMN2 genotype-category ",display_type," plots: ",n_cat)
+  }
+  quit(status=0)
 }
 
 
