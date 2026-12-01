@@ -24,6 +24,61 @@ if [[ "$EXPERIMENT" != target_ALS || "$TISSUE" != Lumbar_Spinal_Cord ]]; then
     echo 'ERROR: Only the verified Target ALS lumbar mapping is supported currently. Other tissues and Answer ALS require a validated sample mapping and tissue-specific configuration.' >&2; exit 1
 fi
 if [[ ! "$MIN_JUNCTION_READS" =~ ^[1-9][0-9]*$ ]]; then echo 'ERROR: minimum depth must be a positive integer' >&2; exit 1; fi
+# Audit the already-prepared STMN2 cohort without rewriting its matrices.
+if [[ "${AUDIT_ONLY:-0}" == 1 ]]; then
+python3 - <<'PYAUDIT'
+import csv, glob, math, os, re, tempfile
+from pathlib import Path
+out=Path(os.environ['OUTDIR']); root=Path(os.environ['BASE']); tissue=os.environ['TISSUE']
+scores=out/'stmn2_scores.tsv'; expression=out/f'expression_{tissue}.txt'
+audit=out/'gene_expression_eligibility.tsv'
+if audit.exists(): raise SystemExit(f'Refusing to overwrite {audit}')
+with scores.open(newline='') as f: samples=list(csv.DictReader(f,delimiter='\t'))
+with expression.open() as f:
+ header=f.readline().rstrip('\r\n').split('\t'); donors=header[1:]
+ gene_ids=[line.split('\t',1)[0] for line in f]
+if [r['donor'] for r in samples]!=donors or len(donors)!=len(set(donors)): raise SystemExit('Score donors must match expression header order exactly')
+def clean(x): return re.sub(r'\.\d+$','',x)
+keys=[clean(g) for g in gene_ids]
+if len(keys)!=len(set(keys)): raise SystemExit('Duplicate unversioned expression gene IDs')
+counts={k:[0,0] for k in keys}; required=set(keys)
+for r in samples:
+ sample=r['sample'].replace('-','_')
+ matches=glob.glob(str(root/'*'/'RNAseq'/'Processed'/sample/'normalization.tab'))
+ if len(matches)!=1: raise SystemExit(f'Expected exactly one normalization.tab for {sample}: {matches}')
+ seen=set()
+ with open(matches[0],newline='') as f:
+  reader=csv.DictReader(f,delimiter='\t')
+  if not {'gene_id','raw_count','TPM'}.issubset(reader.fieldnames or []): raise SystemExit(f'Invalid columns in {matches[0]}')
+  for row in reader:
+   k=clean(row['gene_id'])
+   if k not in required: continue
+   if k in seen: raise SystemExit(f'Duplicate gene ID {k} in {matches[0]}')
+   seen.add(k)
+   try: t=float(row['TPM']); c=float(row['raw_count'])
+   except (ValueError,TypeError): raise SystemExit(f'Invalid values for {k} in {matches[0]}')
+   if not math.isfinite(t) or not math.isfinite(c) or t<0 or c<0: raise SystemExit(f'Invalid values for {k} in {matches[0]}')
+   counts[k][0]+=t>=0.1; counts[k][1]+=c>=6
+ if seen!=required: raise SystemExit(f'Missing {len(required-seen)} genes in {matches[0]}')
+minimum=math.ceil(0.2*len(samples)); tmp=None
+try:
+ with tempfile.NamedTemporaryFile('w',dir=out,delete=False,newline='') as f:
+  tmp=Path(f.name); w=csv.writer(f,delimiter='\t'); w.writerow(['gene_id','n_samples','n_tpm_ge_0.1','n_count_ge_6','minimum_samples','pass_filter','failure_reason'])
+  passed=0
+  for gene,k in zip(gene_ids,keys):
+   a,b=counts[k]; ok=a>=minimum and b>=minimum; passed+=ok
+   reasons=[]
+   if a<minimum: reasons.append('low_TPM')
+   if b<minimum: reasons.append('low_raw_count')
+   w.writerow([gene,len(samples),a,b,minimum,int(ok),','.join(reasons)])
+ os.link(tmp,audit); tmp.unlink(); tmp=None
+finally:
+ if tmp is not None and tmp.exists(): tmp.unlink()
+print(f'Expression audit saved: {audit}; {passed}/{len(keys)} genes pass; minimum {minimum}/{len(samples)} samples per criterion')
+PYAUDIT
+exit 0
+fi
+
 python3 - <<'PY'
 import csv, math, os, statistics, tempfile
 from pathlib import Path
