@@ -43,6 +43,37 @@ out_file_col <- file.path(out_dir, paste0(tissue, "_all_sig_Interaction_boxplots
 pairs <- fread(GSfile, header=TRUE)
 if (!all(c("geneid", "snpid") %in% names(pairs))) stop("Pairs file must have geneid and snpid columns after gene-name conversion")
 if (!("gene_symbol" %in% names(pairs))) pairs[, gene_symbol := geneid]
+# GENCODE annotation used by this pipeline; allow an explicit override.
+if (!circ_mode) {
+  gtf <- path.expand(Sys.getenv("GTF", "~/donglab/references/genome/Homo_sapiens/UCSC/hg38/Annotation/gencode/gencode.v49.annotation.gtf"))
+  if (!file.exists(gtf)) {
+    warning("GENCODE GTF not found; retaining existing gene labels: ",gtf)
+  } else {
+    wanted <- unique(sub("\\.[0-9]+$", "", as.character(pairs$geneid)))
+    symbols <- list(); con <- if (grepl("\\.gz$", gtf, ignore.case=TRUE)) gzfile(gtf,"rt") else file(gtf,"rt")
+    repeat {
+      lines <- readLines(con,n=10000L,warn=FALSE)
+      if (!length(lines)) break
+      lines <- lines[!startsWith(lines,"#")]
+      for (line in lines) {
+        fields <- strsplit(line,"\t",fixed=TRUE)[[1]]
+        if (length(fields)<9 || fields[3]!="gene") next
+        id_match <- regexec('gene_id "([^";]+)"',fields[9]); id <- regmatches(fields[9],id_match)[[1]]
+        name_match <- regexec('gene_name "([^";]+)"',fields[9]); nm <- regmatches(fields[9],name_match)[[1]]
+        if (length(id)<2 || length(nm)<2) next
+        key <- sub("\\.[0-9]+$","",id[2])
+        if (key %in% wanted) symbols[[key]] <- unique(c(symbols[[key]],nm[2]))
+      }
+    }
+    close(con)
+    keys <- sub("\\.[0-9]+$","",as.character(pairs$geneid))
+    for (j in seq_along(keys)) {
+      found <- symbols[[keys[j]]]
+      if (length(found)==1L && nzchar(found)) pairs$gene_symbol[j] <- found
+    }
+    message("# Unique GTF gene symbols resolved: ",sum(vapply(keys,function(k) length(symbols[[k]])==1L,logical(1))))
+  }
+}
 if (circ_mode) {
     if (nrow(pairs) == 0) { message("No significant circRNA pairs to plot"); quit(status=0) }
     annotation <- fread(file.path(dirname(expr_file), "circ_annotation.tsv"))
@@ -181,7 +212,7 @@ if (interaction_variable == "STMN2_z") {
     labels <- paste0(labels, "\n<2: ", counts[,1], " | ≥2: ", counts[,2])
     colors <- c("#1b6ca8", "#d66a15")
     set.seed(i); dx <- runif(length(y),-.09,.09); dy <- diff(range(y)); jy <- if (dy>0) runif(length(y),-.006*dy,.006*dy) else rep(0,length(y))
-    par(mar=c(7.5,4.5,4,8), xpd=FALSE)
+    par(mar=c(8,4.5,4,11), xpd=FALSE)
     # Pooled genotype mean and 95% t confidence interval; missing for n < 2.
     ci <- lapply(0:2, function(k) {
       v <- y[groups==k]; n <- length(v)
@@ -192,8 +223,14 @@ if (interaction_variable == "STMN2_z") {
     bounds <- unlist(ci); bounds <- bounds[is.finite(bounds)]
     plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy,bounds)), xaxt="n", xlab="", ylab=phenotype_label, main=paste(pairs$gene_symbol[i],"|",snp))
     axis(1,at=1:3,labels=FALSE)
-    mtext(labels, side=1, at=1:3, line=1.1, cex=.8)
-    mtext("Genotype", side=1, line=4.3)
+    # Draw each line separately below the panel; multiline mtext can overlap its border.
+    genotype_labels <- c("Ref/Ref", "Het", "Hom Alt")
+    allele_labels <- c(paste0(a$ref[1],"/",a$ref[1]), paste0(a$ref[1],"/",a$alt[1]), paste0(a$alt[1],"/",a$alt[1]))
+    count_labels <- paste0("<2: ",counts[,1]," | ≥2: ",counts[,2])
+    mtext(genotype_labels,side=1,at=1:3,line=1.1,cex=.8)
+    mtext(allele_labels,side=1,at=1:3,line=2.0,cex=.8)
+    mtext(count_labels,side=1,at=1:3,line=2.9,cex=.8)
+    mtext("Genotype", side=1, line=4.5)
     for (j in 1:3) if (is.finite(ci[[j]]["lo"]) && is.finite(ci[[j]]["hi"])) {
       rect(j-.16,ci[[j]]["lo"],j+.16,ci[[j]]["hi"],col=grDevices::adjustcolor("grey50",alpha.f=.16),border="grey45")
       segments(j-.16,ci[[j]]["mean"],j+.16,ci[[j]]["mean"],col="grey35",lwd=1.2)
@@ -204,8 +241,8 @@ if (interaction_variable == "STMN2_z") {
       for (j in 1:2) if (is.finite(means[j]) && is.finite(means[j+1])) segments(j,means[j],j+1,means[j+1],col=colors[k],lwd=2)
       points(1:3,means,col=colors[k],pch=18,cex=1.1)
     }
-    legend("topright",inset=c(-.25,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
-    legend("topright",inset=c(-.25,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
+    legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
+    legend("topright",inset=c(-.34,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
     mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.53)
     n_cat <- n_cat+1L
   }
