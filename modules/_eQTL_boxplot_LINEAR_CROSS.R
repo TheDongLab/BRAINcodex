@@ -189,6 +189,17 @@ if (interaction_variable == "STMN2_z") {
   }
   dev.off(); message("STMN2 interaction plots: ",n_plot)
 
+  # Use the actual covariate-adjusted interaction results, not a new binary-group test.
+  result_file <- Sys.getenv("STMN2_RESULTS_FILE", file.path(dirname(expr_file), "interaction_results_filtered", paste0(tissue, "_eQTL.full_annotated.txt")))
+  if (!file.exists(result_file)) stop("Missing filtered interaction results: ",result_file)
+  result_header <- names(fread(result_file,nrows=0))
+  required <- c("geneid","snpid","beta","p-value")
+  if (!all(required %in% result_header)) stop("Interaction results require geneid, snpid, beta, p-value")
+  results <- fread(result_file,select=required, colClasses=list(character=c("geneid","snpid")))
+  if (anyDuplicated(results[,.(geneid,snpid)])) stop("Duplicate gene/SNP pairs in interaction results")
+  result_indices <- match(paste(pairs$geneid,pairs$snpid,sep="\t"),paste(results$geneid,results$snpid,sep="\t"))
+  if (anyNA(result_indices)) stop("Some plotted pairs are missing from filtered interaction results")
+
   # Companion figure: categorized cryptic-junction counts, with genotype on x.
   # Lines connect observed means; categorical display does not change the QTL model.
   categorical_output <- file.path(out_dir, paste0(tissue, "_STMN2_genotype_category_plots.pdf"))
@@ -213,15 +224,8 @@ if (interaction_variable == "STMN2_z") {
     colors <- c("#1b6ca8", "#d66a15")
     set.seed(i); dx <- runif(length(y),-.09,.09); dy <- diff(range(y)); jy <- if (dy>0) runif(length(y),-.006*dy,.006*dy) else rep(0,length(y))
     par(mar=c(8,4.5,4,11), xpd=FALSE)
-    # Pooled genotype mean and 95% t confidence interval; missing for n < 2.
-    ci <- lapply(0:2, function(k) {
-      v <- y[groups==k]; n <- length(v)
-      if (n<2) return(c(mean=if(n) mean(v) else NA_real_, lo=NA_real_, hi=NA_real_))
-      m <- mean(v); margin <- qt(.975,df=n-1)*sd(v)/sqrt(n)
-      c(mean=m,lo=m-margin,hi=m+margin)
-    })
-    bounds <- unlist(ci); bounds <- bounds[is.finite(bounds)]
-    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy,bounds)), xaxt="n", xlab="", ylab=phenotype_label, main=paste(pairs$gene_symbol[i],"|",snp))
+    # Separate translucent Tukey boxplots for each genotype and read-count group.
+    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="", ylab=phenotype_label, main=paste(pairs$gene_symbol[i],"|",snp))
     axis(1,at=1:3,labels=FALSE)
     # Draw each line separately below the panel; multiline mtext can overlap its border.
     genotype_labels <- c("Ref/Ref", "Het", "Hom Alt")
@@ -231,9 +235,14 @@ if (interaction_variable == "STMN2_z") {
     mtext(allele_labels,side=1,at=1:3,line=2.0,cex=.8)
     mtext(count_labels,side=1,at=1:3,line=2.9,cex=.8)
     mtext("Genotype", side=1, line=4.5)
-    for (j in 1:3) if (is.finite(ci[[j]]["lo"]) && is.finite(ci[[j]]["hi"])) {
-      rect(j-.16,ci[[j]]["lo"],j+.16,ci[[j]]["hi"],col=grDevices::adjustcolor("grey50",alpha.f=.16),border="grey45")
-      segments(j-.16,ci[[j]]["mean"],j+.16,ci[[j]]["mean"],col="grey35",lwd=1.2)
+    for (j in 0:2) for (k in 1:2) {
+      v <- y[groups==j & read_group==k]
+      if (!length(v)) next
+      b <- boxplot.stats(v)$stats; xpos <- j+1+ifelse(k==1,-.12,.12)
+      rect(xpos-.10,b[2],xpos+.10,b[4],col=grDevices::adjustcolor(colors[k],alpha.f=.16),border=colors[k])
+      segments(xpos-.10,b[3],xpos+.10,b[3],col=colors[k],lwd=1.1)
+      segments(xpos,b[1],xpos,b[2],col=colors[k]); segments(xpos,b[4],xpos,b[5],col=colors[k])
+      segments(xpos-.05,b[1],xpos+.05,b[1],col=colors[k]); segments(xpos-.05,b[5],xpos+.05,b[5],col=colors[k])
     }
     points(groups+1+dx,y+jy,col=colors[read_group],pch=ifelse(status==1,16,1),cex=.8)
     for (k in 1:2) {
@@ -241,6 +250,11 @@ if (interaction_variable == "STMN2_z") {
       for (j in 1:2) if (is.finite(means[j]) && is.finite(means[j+1])) segments(j,means[j],j+1,means[j+1],col=colors[k],lwd=2)
       points(1:3,means,col=colors[k],pch=18,cex=1.1)
     }
+    res <- results[result_indices[i]]
+    pv <- suppressWarnings(as.numeric(res[["p-value"]])); beta <- suppressWarnings(as.numeric(res[["beta"]]))
+    if (!is.finite(pv) || !is.finite(beta)) stop("Invalid interaction p-value or beta for ",gene," / ",snp)
+    # Matrix eQTL beta is in PLINK-counted-allele orientation, not necessarily ALT.
+    legend("topleft",legend=c(paste0("Interaction p = ",format.pval(pv,digits=3,eps=0)),paste0("Beta = ",formatC(beta,digits=3,format="g")," (counted ",a$counted[1],")")),bty="n",cex=.68)
     legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
     legend("topright",inset=c(-.34,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
     mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.53)
