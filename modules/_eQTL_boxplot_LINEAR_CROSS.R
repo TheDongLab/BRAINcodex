@@ -161,7 +161,8 @@ if (interaction_variable == "STMN2_z") {
   # Companion figure: categorized cryptic-junction counts, with genotype on x.
   # Lines connect observed means; categorical display does not change the QTL model.
   categorical_output <- file.path(out_dir, paste0(tissue, "_STMN2_genotype_category_plots.pdf"))
-  pdf(categorical_output, width=9, height=7)
+  if (!capabilities("cairo")) stop("Cairo graphics is required for the ≥ symbol in genotype plots")
+  grDevices::cairo_pdf(categorical_output, width=9, height=7, family="sans")
   n_cat <- 0L
   for (i in seq_len(nrow(pairs))) {
     gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
@@ -177,22 +178,35 @@ if (interaction_variable == "STMN2_z") {
     if (anyNA(groups)) { message("Skipping ", snp, "; genotypes are not hard calls 0/1/2"); next }
     counts <- table(factor(groups, levels=0:2), factor(read_group, levels=1:2))
     labels <- c(paste0("Ref/Ref\n",a$ref[1],"/",a$ref[1]), paste0("Het\n",a$ref[1],"/",a$alt[1]), paste0("Hom Alt\n",a$alt[1],"/",a$alt[1]))
-    labels <- paste0(labels, "\n<2: ", counts[,1], " | >=2: ", counts[,2])
+    labels <- paste0(labels, "\n<2: ", counts[,1], " | ≥2: ", counts[,2])
     colors <- c("#1b6ca8", "#d66a15")
     set.seed(i); dx <- runif(length(y),-.09,.09); dy <- diff(range(y)); jy <- if (dy>0) runif(length(y),-.006*dy,.006*dy) else rep(0,length(y))
-    par(mar=c(7,4.5,4,11), xpd=FALSE)
-    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="Genotype", ylab=phenotype_label, main=paste(pairs$gene_symbol[i],"|",snp))
-    axis(1,at=1:3,labels=labels,cex.axis=.8)
+    par(mar=c(7.5,4.5,4,8), xpd=FALSE)
+    # Pooled genotype mean and 95% t confidence interval; missing for n < 2.
+    ci <- lapply(0:2, function(k) {
+      v <- y[groups==k]; n <- length(v)
+      if (n<2) return(c(mean=if(n) mean(v) else NA_real_, lo=NA_real_, hi=NA_real_))
+      m <- mean(v); margin <- qt(.975,df=n-1)*sd(v)/sqrt(n)
+      c(mean=m,lo=m-margin,hi=m+margin)
+    })
+    bounds <- unlist(ci); bounds <- bounds[is.finite(bounds)]
+    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy,bounds)), xaxt="n", xlab="", ylab=phenotype_label, main=paste(pairs$gene_symbol[i],"|",snp))
+    axis(1,at=1:3,labels=FALSE)
+    mtext(labels, side=1, at=1:3, line=1.1, cex=.8)
+    mtext("Genotype", side=1, line=4.3)
+    for (j in 1:3) if (is.finite(ci[[j]]["lo"]) && is.finite(ci[[j]]["hi"])) {
+      rect(j-.16,ci[[j]]["lo"],j+.16,ci[[j]]["hi"],col=grDevices::adjustcolor("grey50",alpha.f=.16),border="grey45")
+      segments(j-.16,ci[[j]]["mean"],j+.16,ci[[j]]["mean"],col="grey35",lwd=1.2)
+    }
     points(groups+1+dx,y+jy,col=colors[read_group],pch=ifelse(status==1,16,1),cex=.8)
     for (k in 1:2) {
       means <- vapply(0:2,function(gx) { yy <- y[groups==gx & read_group==k]; if(length(yy)) mean(yy) else NA_real_ },numeric(1))
       for (j in 1:2) if (is.finite(means[j]) && is.finite(means[j+1])) segments(j,means[j],j+1,means[j+1],col=colors[k],lwd=2)
       points(1:3,means,col=colors[k],pch=18,cex=1.1)
     }
-    legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads",">=2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
-    legend("topright",inset=c(-.34,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
-    mtext("Points jittered; lines connect observed means; continuous-score QTL test unchanged",side=1,line=5,cex=.64)
-    mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6,cex=.53)
+    legend("topright",inset=c(-.25,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
+    legend("topright",inset=c(-.25,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
+    mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.53)
     n_cat <- n_cat+1L
   }
   dev.off(); message("STMN2 genotype-category plots: ",n_cat); quit(status=0)
