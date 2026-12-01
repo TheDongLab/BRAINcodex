@@ -118,6 +118,15 @@ if (interaction_variable == "STMN2_z") {
   if (nrow(zrow) != 1) stop("Exactly one STMN2_z row is required")
   z <- as.numeric(unlist(zrow[, -1, with=FALSE], use.names=FALSE))
   if (any(!is.finite(z)) || sd(z) == 0) stop("Invalid STMN2_z")
+  # Load the same cohort's cryptic junction counts; match explicitly by donor.
+  score_file <- Sys.getenv("STMN2_SCORE_FILE", file.path(dirname(expr_file), "stmn2_scores.tsv"))
+  if (!file.exists(score_file)) stop("Missing STMN2 score table: ", score_file)
+  scores <- fread(score_file, colClasses=list(character="donor"))
+  if (!all(c("donor", "cryptic_reads", "depth") %in% names(scores))) stop("Score table requires donor, cryptic_reads, depth")
+  if (anyNA(scores$donor) || anyDuplicated(scores$donor) || !setequal(scores$donor, sample_ids)) stop("STMN2 score donors must uniquely match expression donors")
+  scores <- scores[match(sample_ids, donor)]
+  cryptic <- suppressWarnings(as.numeric(scores$cryptic_reads)); depth <- suppressWarnings(as.numeric(scores$depth))
+  if (any(!is.finite(cryptic)) || any(cryptic < 0) || any(cryptic != floor(cryptic)) || any(!is.finite(depth)) || any(depth < 10) || any(depth < cryptic)) stop("Invalid cryptic counts or junction depth below 10")
   output <- file.path(out_dir, paste0(tissue, "_STMN2_interaction_plots.pdf"))
   pdf(output, width=8, height=6)
   n_plot <- 0L
@@ -147,7 +156,46 @@ if (interaction_variable == "STMN2_z") {
     legend("topright",inset=c(-0.31,0.25),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.8)
     n_plot <- n_plot+1L
   }
-  dev.off(); message("STMN2 interaction plots: ",n_plot); quit(status=0)
+  dev.off(); message("STMN2 interaction plots: ",n_plot)
+
+  # Companion figure: categorized cryptic-junction counts, with genotype on x.
+  # Lines connect observed means; categorical display does not change the QTL model.
+  categorical_output <- file.path(out_dir, paste0(tissue, "_STMN2_genotype_category_plots.pdf"))
+  pdf(categorical_output, width=9, height=7)
+  n_cat <- 0L
+  for (i in seq_len(nrow(pairs))) {
+    gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
+    er <- expr_mat[geneid == gene]; sr <- snp_mat[snpid == snp]; a <- alleles[snpid == snp]
+    if (nrow(er)!=1 || nrow(sr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1], a$alt[1]))) next
+    y <- as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
+    g <- as.numeric(unlist(sr[, -1, with=FALSE], use.names=FALSE))
+    if (a$counted[1] == a$ref[1]) g <- 2-g
+    good <- is.finite(y) & is.finite(g) & is.finite(z)
+    if (sum(good)<5) next
+    y <- y[good]; g <- g[good]; status <- als_vals[good]; read_group <- ifelse(cryptic[good] >= 2, 2L, 1L)
+    groups <- ifelse(abs(g)<.1, 0L, ifelse(abs(g-1)<.1, 1L, ifelse(abs(g-2)<.1, 2L, NA_integer_)))
+    if (anyNA(groups)) { message("Skipping ", snp, "; genotypes are not hard calls 0/1/2"); next }
+    counts <- table(factor(groups, levels=0:2), factor(read_group, levels=1:2))
+    labels <- c(paste0("Ref/Ref\n",a$ref[1],"/",a$ref[1]), paste0("Het\n",a$ref[1],"/",a$alt[1]), paste0("Hom Alt\n",a$alt[1],"/",a$alt[1]))
+    labels <- paste0(labels, "\n<2: ", counts[,1], " | >=2: ", counts[,2])
+    colors <- c("#1b6ca8", "#d66a15")
+    set.seed(i); dx <- runif(length(y),-.09,.09); dy <- diff(range(y)); jy <- if (dy>0) runif(length(y),-.006*dy,.006*dy) else rep(0,length(y))
+    par(mar=c(7,4.5,4,11), xpd=FALSE)
+    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="Genotype", ylab=phenotype_label, main=paste(pairs$gene_symbol[i],"|",snp))
+    axis(1,at=1:3,labels=labels,cex.axis=.8)
+    points(groups+1+dx,y+jy,col=colors[read_group],pch=ifelse(status==1,16,1),cex=.8)
+    for (k in 1:2) {
+      means <- vapply(0:2,function(gx) { yy <- y[groups==gx & read_group==k]; if(length(yy)) mean(yy) else NA_real_ },numeric(1))
+      for (j in 1:2) if (is.finite(means[j]) && is.finite(means[j+1])) segments(j,means[j],j+1,means[j+1],col=colors[k],lwd=2)
+      points(1:3,means,col=colors[k],pch=18,cex=1.1)
+    }
+    legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads",">=2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
+    legend("topright",inset=c(-.34,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
+    mtext("Points jittered; lines connect observed means; continuous-score QTL test unchanged",side=1,line=5,cex=.64)
+    mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6,cex=.53)
+    n_cat <- n_cat+1L
+  }
+  dev.off(); message("STMN2 genotype-category plots: ",n_cat); quit(status=0)
 }
 
 
