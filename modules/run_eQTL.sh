@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=run_eQTL
-#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/run_eQTL_%j.out
-#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/run_eQTL_%j.err
+#SBATCH --output=/home/zw529/donglab/data/answer_ALS/QTL/run_eQTL_%j.out
+#SBATCH --error=/home/zw529/donglab/data/answer_ALS/QTL/run_eQTL_%j.err
 #SBATCH --partition=week
 #SBATCH --time=6-23:00:00
 #SBATCH --cpus-per-task=4
@@ -84,7 +84,14 @@ fi
 
 # Separate output directory based on run type to prevent overwrites
 if [ "$INTERACTION_VARIABLE" == "STMN2_z" ]; then
-    OUTDIR="$INDIR/interaction_results_filtered"
+    STMN2_ADJUST_DIAGNOSIS="${STMN2_ADJUST_DIAGNOSIS:-1}"
+    if [[ "$STMN2_ADJUST_DIAGNOSIS" != 0 && "$STMN2_ADJUST_DIAGNOSIS" != 1 ]]; then echo "ERROR: STMN2_ADJUST_DIAGNOSIS must be 0 or 1" >&2; exit 1; fi
+    export STMN2_ADJUST_DIAGNOSIS
+    if [[ "$STMN2_ADJUST_DIAGNOSIS" == 1 ]]; then
+        OUTDIR="$INDIR/interaction_results_filtered"
+    else
+        OUTDIR="$INDIR/interaction_results_filtered_no_diagnosis"
+    fi
     export STMN2_GENE_AUDIT="$INDIR/gene_expression_eligibility.tsv"
     if [ ! -s "$STMN2_GENE_AUDIT" ]; then echo "ERROR: Missing gene audit: $STMN2_GENE_AUDIT" >&2; exit 1; fi
     if [ -e "$OUTDIR" ]; then echo "ERROR: STMN2 output directory already exists: $OUTDIR" >&2; exit 1; fi
@@ -168,9 +175,10 @@ fwrite(y[!duplicated(geneid)],paste0(prefix,".lead_snps.txt"),sep="\t")
 fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
 message("STMN2 FDR-significant pairs: ",nrow(y))
 RSTMN2
+    export STMN2_RESULTS_FILE="${OUTPUT_PREFIX}.full_annotated.txt"
     echo "[STMN2] Generating continuous-score plots for FDR-significant pairs..."
     Rscript "$PIPELINE/_eQTL_boxplot_LINEAR_CROSS.R" "${OUTPUT_PREFIX}.top_for_boxplot.txt" "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" "$SNP_LOC" "$OUTDIR" "$FILE_PREFIX"
-    echo "STMN2 run complete: $OUTDIR"
+    echo "STMN2 run complete: $OUTDIR (diagnosis adjustment: $STMN2_ADJUST_DIAGNOSIS)"
     exit 0
 fi
 
