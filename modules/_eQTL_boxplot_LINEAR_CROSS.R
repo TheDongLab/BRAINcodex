@@ -80,7 +80,7 @@ if (circ_mode) {
     pairs <- merge(pairs, annotation, by="geneid", all.x=TRUE, sort=FALSE)
     pairs[, gene_symbol := ifelse(is.na(host_gene) | host_gene == "", geneid, paste0(host_gene, " | ", geneid))]
 }
-phenotype_label <- if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Expression (Z-score)"
+phenotype_label <- if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Gene expression (rank-based inverse-normal score)"
 
 message("# Loading genomic matrices...")
 snp_mat  <- fread(snp_file, header=TRUE)
@@ -179,8 +179,9 @@ if (interaction_variable == "STMN2_z") {
     set.seed(i); dx <- diff(range(x)); dy <- diff(range(y))
     jx <- if (dx>0) runif(length(x),-0.006*dx,0.006*dx) else rep(0,length(x))
     jy <- if (dy>0) runif(length(y),-0.006*dy,0.006*dy) else rep(0,length(y))
-    par(mar=c(5,4,4,12),xpd=FALSE)
+    par(mar=c(7,5,4,12),xpd=FALSE)
     plot(x,y,type="n",xlim=range(c(x,x+jx)),ylim=range(c(y,y+jy)),xlab="STMN2 cryptic fraction (cohort z-score)",ylab=phenotype_label,main=paste(pairs$gene_symbol[i],"|",snp),sub="Points jittered; lines descriptive and unadjusted")
+    mtext("Expression: per-gene rank-based inverse-normal transformation across source-matrix samples", side=1, line=5.2, cex=.55)
     points(x+jx,y+jy,col=cols[groups+1],pch=ifelse(status==1,16,1),cex=.8)
     for (k in 0:2) { use <- groups==k; if (sum(use)>=3 && length(unique(x[use]))>=2) abline(lm(y[use] ~ x[use]),col=cols[k+1],lwd=2) }
     legend("topright",inset=c(-0.31,0),xpd=NA,legend=paste0(c("Ref/Ref","Het","Hom Alt")," (n=",tabulate(groups+1,nbins=3),")"),col=cols,pch=16,bty="n",cex=.8)
