@@ -73,11 +73,25 @@ full_cov_matrix <- as.matrix(cvrt)
 cov_names = rownames(full_cov_matrix)
 interaction_variable <- Sys.getenv("INTERACTION_VARIABLE", "is_als")
 if (!interaction_variable %in% c("is_als", "STMN2_z")) stop("Unsupported INTERACTION_VARIABLE")
+# Diagnosis adjustment is configurable only for the STMN2 interaction.
+# Keep is_als in the input file for sample annotation and plotting.
+if (interaction_variable == "STMN2_z") {
+    adjust_diagnosis <- Sys.getenv("STMN2_ADJUST_DIAGNOSIS", "1")
+    if (!adjust_diagnosis %in% c("0", "1")) stop("STMN2_ADJUST_DIAGNOSIS must be 0 or 1")
+    if (sum(cov_names == "is_als") != 1L) stop("STMN2 input requires exactly one is_als row for audit and plotting")
+    if (adjust_diagnosis == "0") {
+        full_cov_matrix <- full_cov_matrix[cov_names != "is_als", , drop=FALSE]
+        cov_names <- rownames(full_cov_matrix)
+        message("## STMN2 interaction: ALS diagnosis excluded from model")
+    } else {
+        message("## STMN2 interaction: ALS diagnosis included as additive covariate")
+    }
+}
 interaction_idx <- which(cov_names == interaction_variable)
 if (length(interaction_idx) != 1L) stop("Interaction covariate must occur exactly once: ", interaction_variable)
 interaction_values <- as.numeric(full_cov_matrix[interaction_idx, ])
 if (any(!is.finite(interaction_values)) || sd(interaction_values) == 0) stop("Interaction covariate must be finite and vary")
-if (interaction_variable == "STMN2_z" && sum(cov_names == "is_als") != 1L) stop("STMN2 mode requires additive is_als")
+
 if (interaction_variable == "is_als") {
 if (!all(interaction_values %in% c(0, 1))) stop("is_als must be binary")
 is_als_vec <- interaction_values
