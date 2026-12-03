@@ -67,11 +67,14 @@ if (!circ_mode) {
     }
     close(con)
     keys <- sub("\\.[0-9]+$","",as.character(pairs$geneid))
-    for (j in seq_along(keys)) {
-      found <- symbols[[keys[j]]]
-      if (length(found)==1L && nzchar(found)) pairs$gene_symbol[j] <- found
-    }
-    message("# Unique GTF gene symbols resolved: ",sum(vapply(keys,function(k) length(symbols[[k]])==1L,logical(1))))
+    # Resolve each unique gene once, then update the whole column in one operation.
+    unique_keys <- unique(keys)
+    mapped <- vapply(unique_keys, function(k) { v <- symbols[[k]]; if (length(v)==1L && nzchar(v)) v else NA_character_ }, character(1))
+    found <- mapped[match(keys,unique_keys)]
+    labels <- as.character(pairs$gene_symbol)
+    labels[!is.na(found)] <- found[!is.na(found)]
+    data.table::set(pairs, j="gene_symbol", value=labels)
+    message("# Unique GTF gene symbols resolved: ",sum(!is.na(mapped)))
   }
 }
 if (circ_mode) {
@@ -80,7 +83,7 @@ if (circ_mode) {
     pairs <- merge(pairs, annotation, by="geneid", all.x=TRUE, sort=FALSE)
     pairs[, gene_symbol := ifelse(is.na(host_gene) | host_gene == "", geneid, paste0(host_gene, " | ", geneid))]
 }
-phenotype_label <- if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Gene expression (rank-based inverse-normal score)"
+phenotype_label <- if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Expression (Z-score)"
 
 message("# Loading genomic matrices...")
 snp_mat  <- fread(snp_file, header=TRUE)
@@ -106,6 +109,11 @@ alleles <- merge(snp_map[, .(snpid, chr_key, pos_key)],
 
 message(sprintf("# Allele mappings recovered: %d / %d SNPs",
                 sum(!is.na(alleles$counted)), nrow(alleles)))
+# Index row keys once; avoids scanning entire matrices for every pair.
+setindexv(expr_mat, "geneid")
+setindexv(snp_mat, "snpid")
+setindexv(alleles, "snpid")
+message("# Indexed expression, genotype and allele tables")
 
 # ── Process case/control status ───────────────────────────────────────
 sample_ids <- names(expr_mat)[-1]
@@ -163,7 +171,7 @@ if (interaction_variable == "STMN2_z") {
   n_plot <- 0L
   for (i in seq_len(nrow(pairs))) {
     gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
-    er <- expr_mat[geneid == gene]; sr <- snp_mat[snpid == snp]; a <- alleles[snpid == snp]
+    er <- expr_mat[list(gene), on="geneid", nomatch=NULL]; sr <- snp_mat[list(snp), on="snpid", nomatch=NULL]; a <- alleles[list(snp), on="snpid", nomatch=NULL]
     if (nrow(er)!=1 || nrow(sr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1],a$alt[1]))) next
     expression <- as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
     genotype <- as.numeric(unlist(sr[, -1, with=FALSE], use.names=FALSE))
@@ -179,9 +187,8 @@ if (interaction_variable == "STMN2_z") {
     set.seed(i); dx <- diff(range(x)); dy <- diff(range(y))
     jx <- if (dx>0) runif(length(x),-0.006*dx,0.006*dx) else rep(0,length(x))
     jy <- if (dy>0) runif(length(y),-0.006*dy,0.006*dy) else rep(0,length(y))
-    par(mar=c(7,5,4,12),xpd=FALSE)
+    par(mar=c(5,4,4,12),xpd=FALSE)
     plot(x,y,type="n",xlim=range(c(x,x+jx)),ylim=range(c(y,y+jy)),xlab="STMN2 cryptic fraction (cohort z-score)",ylab=phenotype_label,main=paste(pairs$gene_symbol[i],"|",snp),sub="Points jittered; lines descriptive and unadjusted")
-    mtext("Expression: per-gene rank-based inverse-normal transformation across source-matrix samples", side=1, line=5.2, cex=.55)
     points(x+jx,y+jy,col=cols[groups+1],pch=ifelse(status==1,16,1),cex=.8)
     for (k in 0:2) { use <- groups==k; if (sum(use)>=3 && length(unique(x[use]))>=2) abline(lm(y[use] ~ x[use]),col=cols[k+1],lwd=2) }
     legend("topright",inset=c(-0.31,0),xpd=NA,legend=paste0(c("Ref/Ref","Het","Hom Alt")," (n=",tabulate(groups+1,nbins=3),")"),col=cols,pch=16,bty="n",cex=.8)
@@ -231,7 +238,7 @@ if (interaction_variable == "STMN2_z") {
   n_cat <- 0L
   for (i in seq_len(nrow(pairs))) {
     gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
-    er <- expr_mat[geneid == gene]; sr <- snp_mat[snpid == snp]; a <- alleles[snpid == snp]
+    er <- expr_mat[list(gene), on="geneid", nomatch=NULL]; sr <- snp_mat[list(snp), on="snpid", nomatch=NULL]; a <- alleles[list(snp), on="snpid", nomatch=NULL]
     if (nrow(er)!=1 || nrow(sr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1], a$alt[1]))) next
     y <- if (display_type=="TPM") log10(as.numeric(tpm_matrix[sub("\\.[0-9]+$", "",gene),]) + 1) else as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
     g <- as.numeric(unlist(sr[, -1, with=FALSE], use.names=FALSE))
@@ -299,11 +306,11 @@ run_plotting <- function(pdf_path, use_status_colors=FALSE) {
   plots_made <- 0L; pairs_skipped <- 0L
   for (i in seq_len(nrow(pairs))) {
     ens_id <- pairs$geneid[i]; sym_id <- pairs$gene_symbol[i]; S <- pairs$snpid[i]
-    er <- expr_mat[geneid == ens_id]; sr <- snp_mat[snpid == S]
+    er <- expr_mat[list(ens_id), on="geneid", nomatch=NULL]; sr <- snp_mat[list(S), on="snpid", nomatch=NULL]
     if (nrow(er) != 1 || nrow(sr) != 1) { pairs_skipped <- pairs_skipped+1L; next }
     expression_values <- as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
     snp_values <- as.numeric(unlist(sr[, -1, with=FALSE], use.names=FALSE))
-    a <- alleles[snpid == S]
+    a <- alleles[list(S), on="snpid", nomatch=NULL]
     if (nrow(a) != 1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1],a$alt[1]))) { pairs_skipped <- pairs_skipped+1L; next }
     if (a$counted[1] == a$ref[1]) snp_values <- 2-snp_values
     df <- data.frame(expression=expression_values, SNP=snp_values,
