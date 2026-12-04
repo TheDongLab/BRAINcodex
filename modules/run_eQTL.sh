@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=run_eQTL
-#SBATCH --output=/home/zw529/donglab/data/answer_ALS/QTL/run_eQTL_%j.out
-#SBATCH --error=/home/zw529/donglab/data/answer_ALS/QTL/run_eQTL_%j.err
+#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/run_eQTL_%j.out
+#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/run_eQTL_%j.err
 #SBATCH --partition=week
 #SBATCH --time=6-23:00:00
 #SBATCH --cpus-per-task=4
@@ -94,7 +94,6 @@ if [ "$INTERACTION_VARIABLE" == "STMN2_z" ]; then
     fi
     export STMN2_GENE_AUDIT="$INDIR/gene_expression_eligibility.tsv"
     if [ ! -s "$STMN2_GENE_AUDIT" ]; then echo "ERROR: Missing gene audit: $STMN2_GENE_AUDIT" >&2; exit 1; fi
-    if [ -e "$OUTDIR" ]; then echo "ERROR: STMN2 output directory already exists: $OUTDIR" >&2; exit 1; fi
 elif [ "$RUN_TYPE" == "interaction" ]; then
     OUTDIR="$INDIR/interaction_results"
 else
