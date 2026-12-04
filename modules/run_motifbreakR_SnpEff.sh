@@ -1,10 +1,10 @@
 #!/bin/bash
 #SBATCH --job-name=motifbreakR_SnpEff
-#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/motifbreakR_SnpEff_%j.out
-#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/motifbreakR_SnpEff_%j.err
+#SBATCH --output=/home/zw529/donglab/data/answer_ALS/QTL/motifbreakR_SnpEff_%j.out
+#SBATCH --error=/home/zw529/donglab/data/answer_ALS/QTL/motifbreakR_SnpEff_%j.err
 #SBATCH --partition=day
 #SBATCH --time=23:00:00
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=1
 #SBATCH --mem=32G
 
 # Annotate ONLY HIGH_MEDIUM_SNPs in the existing gene-focused table.
@@ -12,7 +12,8 @@
 # Existing annotated table: sbatch run_motifbreakR_SnpEff.sh --reformat-only --table /path/to/table.tsv
 # Readable summaries in the main table; full flat details and background SNPs saved separately.
 # Preflight: bash run_motifbreakR_SnpEff.sh --check
-# Overrides: --root DIR --table TSV --vcf VCF.gz --reference FASTA --snpeff-db NAME
+# Answer ALS: EXPERIMENT=answer_ALS sbatch --export=ALL run_motifbreakR_SnpEff.sh
+# Answer ALS preflight: EXPERIMENT=answer_ALS bash run_motifbreakR_SnpEff.sh --check
 # Keep this and the evidence/plotting jobs sequential if they write the same table.
 set -euo pipefail
 CONFIG="${MOTIF_SNPEFF_CONFIG:-$HOME/donglab/pipelines/modules/motifbreakR_SnpEff/runtime.env}"
@@ -494,8 +495,12 @@ def atomic_merge(table, fields, before, after, digest, folder):
 
 def arguments():
     p=argparse.ArgumentParser(description='Annotate only HIGH_MEDIUM_SNPs and merge into the existing gene-focused table.')
-    root=Path(os.environ.get('TARGET_ALS_ROOT',str(Path.home()/'donglab/data/target_ALS')))
-    p.add_argument('--root',type=Path,default=root)
+    experiment = os.environ.get('EXPERIMENT', 'target_ALS')
+    if experiment not in ('target_ALS', 'answer_ALS'):
+        p.error('EXPERIMENT must be target_ALS or answer_ALS')
+    p.add_argument('--dataset', choices=['target', 'answer'], default=experiment.split('_')[0],
+                   help='Select dataset-specific root and input defaults (default: target).')
+    p.add_argument('--root',type=Path,help='Dataset root; overrides the selected dataset default.')
     p.add_argument('--table',type=Path)
     p.add_argument('--evidence',type=Path)
     p.add_argument('--vcf',type=Path)
@@ -514,12 +519,21 @@ def arguments():
     p.add_argument('--reformat-only',action='store_true',help='Convert existing JSON annotations into readable columns without VCF extraction or tool execution.')
     p.add_argument('--check',action='store_true',help='Check selected SNPs, installed tools/references and R dependencies; no annotation or table edits.')
     a=p.parse_args()
-    a.root=a.root.expanduser().resolve()
+    dataset_root = ('TARGET_ALS_ROOT' if a.dataset == 'target' else 'ANSWER_ALS_ROOT')
+    default_root = Path.home()/'donglab/data'/('target_ALS' if a.dataset == 'target' else 'answer_ALS')
+    a.root=(a.root or Path(os.environ.get(dataset_root, str(default_root)))).expanduser().resolve()
     out=a.root/'QTL/ALS_variant_validation_evidence'
     a.table=(a.table or out/'gene_focused_interesting_SNPs_from_QTL.tsv').expanduser().resolve()
     a.evidence=(a.evidence or out/'ALS_GWAS_variant_validation_evidence.ALL.tsv.gz').expanduser().resolve()
-    a.vcf=(a.vcf or Path(os.environ.get('TARGET_ALS_VCF',str(a.root/'QTL/target_ALS_imputed_filtered_joint.vcf.gz')))).expanduser().resolve()
-    a.plink_raw=(a.plink_raw or a.root/'QTL/plink/joint_all_chrs_matrixEQTL.raw').expanduser().resolve()
+    if a.dataset == 'target':
+        a.vcf = a.vcf or Path(os.environ.get('TARGET_ALS_VCF', str(a.root/'QTL/target_ALS_imputed_filtered_joint.vcf.gz')))
+        a.plink_raw = a.plink_raw or a.root/'QTL/plink/joint_all_chrs_matrixEQTL.raw'
+    else:
+        a.vcf = a.vcf or Path(os.environ.get('ANSWER_ALS_VCF', str(a.root/'QTL/joint_genotyped_GQ.vcf.gz')))
+        a.plink_raw = a.plink_raw or a.root/'QTL/plink/joint_all_chrs_matrixEQTL.raw'
+    for key in ['vcf', 'plink_raw']:
+        value = getattr(a, key)
+        if value is not None: setattr(a, key, value.expanduser().resolve())
     for key in ['reference','snpeff_jar','snpeff_config','snpeff_data']:
         setattr(a,key,getattr(a,key).expanduser().resolve())
     if a.threads<1 or a.threads>int(os.environ.get('SLURM_CPUS_PER_TASK',str(a.threads))):
