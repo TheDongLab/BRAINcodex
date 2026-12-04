@@ -367,7 +367,7 @@ if experiment == "target_ALS":
         subset='externalsubjectid'
     )
     cov_merged['is_als'] = cov_merged['subject_group'].apply(
-        lambda x: 1 if 'ALS' in str(x) else 0
+        lambda x: 1 if "ALS" in str(x) or "amyotrophic lateral sclerosis" in str(x).lower() else 0
     )
     cov_merged['sex_bin'] = cov_merged['sex'].astype(str).str.lower().map(
         {'male': 1, 'female': 0}
