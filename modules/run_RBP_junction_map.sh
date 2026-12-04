@@ -66,13 +66,16 @@ rbps=pd.read_csv(a.rbp_list,comment='#',usecols=['Gene_Name','Is_RBP'],dtype=str
 rbps=rbps[rbps.Is_RBP.str.upper().str.strip()=='TRUE']
 if 'Gene_Name' not in rbps: sys.exit('RBP list lacks Gene_Name')
 symbols=set(rbps.Gene_Name.str.strip())-{''}
-transcripts=defaultdict(list); gene_symbols=defaultdict(set)
+transcripts=defaultdict(list); gene_symbols=defaultdict(set); gene_intervals=defaultdict(list)
 with op(a.gtf) as f:
  for line in f:
   if line.startswith('#'): continue
   x=line.rstrip('\n').split('\t')
-  if len(x)<9 or x[2]!='exon': continue
+  if len(x)<9 or x[2] not in ('exon','gene'): continue
   attrs=dict(re.findall(r'(\S+)\s+"([^"]+)"',x[8])); gid=attrs.get('gene_id','').split('.')[0]; name=attrs.get('gene_name',''); tx=attrs.get('transcript_id','')
+  if x[2]=='gene':
+   if name: gene_intervals[(chrom(x[0]),x[6])].append((int(x[3]),int(x[4]),name))
+   continue
   if name in symbols and gid: gene_symbols[gid].add(name)
   if tx: transcripts[(chrom(x[0]),x[6],tx)].append((int(x[3]),int(x[4])))
 annotated=set()
@@ -254,14 +257,30 @@ def run(cohort):
   if updates: con.executemany('UPDATE pairs SET fdr=? WHERE rowid=?',updates)
   con.commit()
   sig=pd.read_sql_query('SELECT '+','.join(cols)+',fdr FROM pairs WHERE fdr<=? ORDER BY fdr,p_value',con,params=(a.fdr,))
+  sig['junction_genes']=[ ';'.join(sorted({name for lo,hi,name in gene_intervals.get((str(c),strand),[]) if lo<=int(end) and hi>=int(start)})) or 'N/A' for c,strand,start,end in zip(sig.chrom,sig.strand,sig.start,sig.end)]
   sig.to_csv(out/'significant_edges.tsv',sep='\t',index=False)
   con.close()
   rbp=sig.groupby(['rbp_ensembl','rbp_gene'],as_index=False).agg(n_junctions=('junction_id','nunique'),junctions=('junction_id',lambda x:';'.join(sorted(set(x)))))
   ev=sig.groupby('junction_id',as_index=False).agg(n_rbps=('rbp_ensembl','nunique'),rbps=('rbp_gene',lambda x:';'.join(sorted(set(x)))))
   rbp.to_csv(out/'rbp_to_junctions.tsv',sep='\t',index=False); ev.to_csv(out/'junction_to_rbps.tsv',sep='\t',index=False)
-  # Standalone interactive SVG:
-  edges=sig.head(a.max_map_edges).to_dict('records'); data=json.dumps(edges).replace('</','<\\/')
-  html='''<!doctype html><meta charset="utf-8"><title>RBP junction associations</title><style>body{font:14px sans-serif}svg{border:1px solid #ddd}line{stroke-opacity:.32}text{font-size:11px;cursor:pointer}input{margin:8px}</style><h2>RBP–unannotated junction associations</h2><p>Click a label to highlight its links. Red: positive; blue: negative. Display limited to the strongest edges; see tables for all results.</p><input id="q" placeholder="Search label"><svg id="g"></svg><script>const E=DATA,svg=document.querySelector('#g'),N='http://www.w3.org/2000/svg';let L=[...new Set(E.map(x=>x.rbp_gene))].sort(),R=[...new Set(E.map(x=>x.junction_id))].sort(),h=Math.max(400,24*Math.max(L.length,R.length)+60);svg.setAttribute('width',1200);svg.setAttribute('height',h);let lines=[];function el(n,a){let z=document.createElementNS(N,n);for(let k in a)z.setAttribute(k,a[k]);svg.appendChild(z);return z} E.forEach(e=>{let l=el('line',{x1:250,y1:30+24*L.indexOf(e.rbp_gene),x2:750,y2:30+24*R.indexOf(e.junction_id),stroke:e.partial_r>0?'#d45d57':'#447bb5','stroke-width':1.5});lines.push([l,e])}); function label(s,x,y){let t=el('text',{x,y});t.textContent=s;t.onclick=()=>lines.forEach(([l,e])=>l.style.strokeOpacity=(e.rbp_gene===s||e.junction_id===s)?1:.03)} L.forEach((s,i)=>label(s,10,34+24*i));R.forEach((s,i)=>label(s,760,34+24*i));document.querySelector('#q').oninput=e=>{let q=e.target.value.toLowerCase();lines.forEach(([l,x])=>l.style.strokeOpacity=!q||x.rbp_gene.toLowerCase().includes(q)||x.junction_id.toLowerCase().includes(q)? .8:.03)};</script>'''.replace('DATA',data)
+  # Embed sample-level observations only for displayed edges. Raw points and adjusted statistics are distinct.
+  edges=sig.head(a.max_map_edges).to_dict('records')
+  wanted={e['junction_id'] for e in edges}; event_data={}
+  for c,st,ivs in clusters:
+   keys=[(c,st,l,r) for l,r in ivs]
+   ids=[f'chr{c}:{st}:{l}-{r}' for l,r in ivs]
+   if not wanted.intersection(ids): continue
+   ct=np.array([[j.get(k,0) for k in keys] for j in js],dtype=float); total=ct.sum(axis=1)
+   for n,jid in enumerate(ids):
+    if jid in wanted: event_data[jid]=(ct[:,n],total)
+  gi={g:i for i,g in enumerate(geneids)}
+  for edge in edges:
+   counts,total=event_data[edge['junction_id']]; i=gi[edge['rbp_ensembl']]
+   mask=valid & (total>=a.min_reads) & np.isfinite(logged[:,i]);
+   edge['points']=[[float(x),float(y)] for x,y in zip(logged[mask,i],counts[mask]/total[mask])]
+   if len(edge['points']) != int(edge['n_samples']): raise ValueError('Plot sample count differs from model')
+  data=json.dumps(edges,allow_nan=False).replace('</','<\\/')
+  html='''<!doctype html><meta charset="utf-8"><title>RBP junction associations</title><style>body{font:14px Arial;margin:20px}main{display:flex;align-items:flex-start;gap:20px}#map{border:1px solid #ddd}#panel{position:sticky;top:10px;width:410px}line.edge{cursor:pointer;stroke-opacity:.4}line.edge:hover{stroke-opacity:1}text{font-size:11px;cursor:pointer}#scatter{border:1px solid #ddd}</style><h2>RBP–unannotated junction associations</h2><p>Click a connection for its sample-level plot. Red: positive; blue: negative; width: adjusted correlation strength. Display limited to strongest connections.</p><input id="q" placeholder="Search RBP, gene or junction"><main><svg id="map"></svg><aside id="panel"><h3>Association details</h3><div id="info">Select a line.</div><svg id="scatter" width="400" height="330"></svg><p>Points show unadjusted log₂(TPM + 1) and junction usage. The displayed p, FDR and r are covariate-adjusted; the points do not visualize the adjusted fit.</p></aside></main><script>const E=DATA,N='http://www.w3.org/2000/svg',svg=document.querySelector('#map'),scatter=document.querySelector('#scatter');const L=[...new Set(E.map(e=>e.rbp_gene))].sort(),R=[...new Set(E.map(e=>e.junction_id))].sort(),h=Math.max(400,24*Math.max(L.length,R.length)+60);svg.setAttribute('width',1120);svg.setAttribute('height',h);let lines=[];function el(parent,n,a){let z=document.createElementNS(N,n);for(let k in a)z.setAttribute(k,a[k]);parent.appendChild(z);return z} function detail(e){document.querySelector('#info').textContent=e.rbp_gene+' — '+e.junction_genes+' | '+e.junction_id+' | adjusted r='+e.partial_r.toPrecision(3)+' | p='+e.p_value.toExponential(2)+' | FDR='+e.fdr.toExponential(2)+' | n='+e.n_samples;scatter.replaceChildren();let points=e.points,xs=points.map(p=>p[0]),lo=Math.min(...xs),hi=Math.max(...xs);if(hi===lo)hi=lo+1;el(scatter,'line',{x1:55,y1:270,x2:375,y2:270,stroke:'black'});el(scatter,'line',{x1:55,y1:20,x2:55,y2:270,stroke:'black'});for(const [x,y] of points)el(scatter,'circle',{cx:55+320*(x-lo)/(hi-lo),cy:270-250*y,r:2.5,fill:'#286fa7',opacity:.65});let a=el(scatter,'text',{x:105,y:305});a.textContent='RBP expression: log₂(TPM + 1)';let b=el(scatter,'text',{x:4,y:15});b.textContent='Junction usage (0–1)';let c=el(scatter,'text',{x:60,y:32});c.textContent='Adjusted p = '+e.p_value.toExponential(2)} E.forEach(e=>{let l=el(svg,'line',{class:'edge',x1:220,y1:30+24*L.indexOf(e.rbp_gene),x2:610,y2:30+24*R.indexOf(e.junction_id),stroke:e.partial_r>0?'#d45d57':'#447bb5','stroke-width':1+5*Math.abs(e.partial_r)});l.onclick=()=>detail(e);lines.push([l,e])});function label(s,x,y){let t=el(svg,'text',{x,y});t.textContent=s}L.forEach((s,i)=>label(s,10,34+24*i));R.forEach((s,i)=>{let e=E.find(x=>x.junction_id===s);label(e.junction_genes+' | '+s,620,34+24*i)});document.querySelector('#q').oninput=e=>{let q=e.target.value.toLowerCase();lines.forEach(([l,x])=>l.style.strokeOpacity=!q||(x.rbp_gene+' '+x.junction_id+' '+x.junction_genes).toLowerCase().includes(q)? .8:.03)};</script>'''.replace('DATA',data)
   (out/'matching_map.html').write_text(html)
   (out/'analysis_summary.json').write_text(json.dumps(dict(cohort=cohort,tissue=tissue.name,samples=len(samples),complete_cases=int(valid.sum()),covariates=covused,tested_events=tested_events,tested_pairs=total_pairs,significant_pairs=len(sig),fdr_threshold=a.fdr,shared_cluster='junctions connected by shared splice site; pooled junction reads >= 5',coordinate_convention='junc end + 1; compare exon-end to next exon-start',map_edges=min(len(sig),a.max_map_edges)),indent=2))
   print(cohort,tissue.name,'tested pairs',total_pairs,'significant',len(sig),flush=True)
