@@ -32,7 +32,6 @@ from pathlib import Path
 out=Path(os.environ['OUTDIR']); root=Path(os.environ['BASE']); tissue=os.environ['TISSUE']
 scores=out/'stmn2_scores.tsv'; expression=out/f'expression_{tissue}.txt'
 audit=out/'gene_expression_eligibility.tsv'
-if audit.exists(): raise SystemExit(f'Refusing to overwrite {audit}')
 with scores.open(newline='') as f: samples=list(csv.DictReader(f,delimiter='\t'))
 with expression.open() as f:
  header=f.readline().rstrip('\r\n').split('\t'); donors=header[1:]
@@ -71,7 +70,7 @@ try:
    if a<minimum: reasons.append('low_TPM')
    if b<minimum: reasons.append('low_raw_count')
    w.writerow([gene,len(samples),a,b,minimum,int(ok),','.join(reasons)])
- os.link(tmp,audit); tmp.unlink(); tmp=None
+ os.replace(tmp,audit); tmp=None
 finally:
  if tmp is not None and tmp.exists(): tmp.unlink()
 print(f'Expression audit saved: {audit}; {passed}/{len(keys)} genes pass; minimum {minimum}/{len(samples)} samples per criterion')
@@ -84,7 +83,6 @@ import csv, math, os, statistics, tempfile
 from pathlib import Path
 
 base=Path(os.environ['INPUT_DIR']); out=Path(os.environ['OUTDIR']); tissue=os.environ['TISSUE']; cutoff=int(os.environ['MIN_JUNCTION_READS'])
-if out.exists(): raise SystemExit(f'Output directory exists; choose a new OUTDIR: {out}')
 out.parent.mkdir(parents=True,exist_ok=True)
 paths={k:base/v for k,v in {'snp':f'snp_{tissue}.txt','expression':f'expression_{tissue}.txt','covariates':f'covariates_{tissue}_encoded.txt'}.items()}
 for p in [*paths.values(),Path(os.environ['SAMPLE_AUDIT']),Path(os.environ['JUNCTION_TABLE']),base/'gene_location.txt',base/'snp_location.txt']:
@@ -161,7 +159,10 @@ for name,src in paths.items():
    outf.write('STMN2_z\t'+'\t'.join(format(r['STMN2_z'],'.17g') for r in selected)+'\n')
 for name in ['gene_location.txt','snp_location.txt']:
  (staging/name).symlink_to((base/name).resolve())
-staging.rename(out)
+out.mkdir(parents=True, exist_ok=True)
+for staged_file in staging.iterdir():
+ os.replace(staged_file, out / staged_file.name)
+staging.rmdir()
 print(f'Prepared {len(selected)} donors, depth >= {cutoff}; mean={mean:.8g}, sd={sd:.8g}; output: {out}')
 for s in summary: print(s)
 PY
