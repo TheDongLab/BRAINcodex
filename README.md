@@ -1,102 +1,25 @@
-## TOADD
-0. add a schematic for all composed analysis
-1. add scRNAseq.pipeline.sh in the main and corresponding scripts in ./module
-2. add scATACseq.pipeline.sh in the main and corresponding scripts in ./module
-3. add scMultiome.pipeline.sh in the main and corresponding scripts in ./module
-4. add spatialTx.pipeline.sh in the main and corresponding scripts in ./module
-5. add wgs.pipeline.sh in the main and corresponding scripts in ./module
-6. add ./downstream and move/add downstream integrative analysis there, e.g. eQTL, DE, etc. 
+This directory contains scripts for xQTL analyses. Here is a summary of the steps taken:
 
+### Phase 1: Genotype Processing ###
+Before you can run an eQTL, you need your genotype data cleaned and formatted.
 
-File naming convention
----------------
-To standardlize the process, we strongly suggest to start with universal file naming format. In this pipeline, we will use filename convention as:
-`[PD|AD|HD|HC]_[subjectID]_[cellType]_<b#>_<rep#>.[R1|R2].<fq|fastq>.gz`
-where,
-- Beginning with patient type, PD="Parkinson's disease", AD="Alzhimer's disease", HD="Huntington's disease" and HC="Healthy controls", in 2-letter abbreviation;
-- Following with subjectID (NOT lane# or sequencing date), which is unique per subject;
-- Following with cell type or tissue short name, e.g. SNDA="Substantial nigra dopamine neuron", MCPY="Motor cortex pyramidal neuron" etc.;
-- `b#` and `rep#` are optional, in format of (if any);
- - batch number: `b1`, `b2` etc.
- - replication number (capitalized one for biological rep), e.g. `rep1` is for technique replicate 1, `Rep1` for biological replicate 1
-- Use R1 or R2 to tell the two mates of pair-end sequencing data;
-- Use zipped fastq;
+prepare_joint_vcf_inputs.sh: Gather and organize the individual raw VCF files.
+split_vcf_by_chr.sh: Used to break the genome into manageable chunks (often required for imputation servers or parallel processing).
+recombine_imputed_vcfs.sh: After receiving data back from an imputation server (like TOPMed), this merges the individual chromosome files back into a joint set.
+convert_vcf_to_plink.sh: This performs the final WGS QC, filters for MAF/HWE, and generates the PCA and the .raw dosage matrix needed for the eQTL software.
+vcf_qc_audit.sh: This lightweight script quantifies the number of SNPs eliminated during WGS QC. It is descriptive and will not affect downstream QTL analysis, but is useful to track discarded variants.
 
-Folder structure
-----------------
-For each project (e.g. PDMap), it should have a folder named with project short name and followed by the type of data, such as PDMap_RNAseq, HDPredict_smallRNA etc. 
-- rawfiles
-  - raw fastq files from sequencing;
-  - use soft links for external location or unformated file name
-  - log file (readme.txt or Excel)
-- filtered
-  - filtered files (e.g. adaptor removal/clip)
-- run_output 
-  - sub-folder per sample (e.g. sample1, sample2 etc.)
-    - output of Tophat/Cufflinks/htseq-count runs
-    - uniq subfolder for the runs for unique reads only
-    - status indication file (.status*) for tracking the progress
-- for_display
-  - files used for display on UCSC / IGV, such as *.bam, *.bam.bai, *.bw, *.gtf etc.
-  - use soft links to the output files
-- results
-  - result files for integrative analysis, e.g. differential analysis by combining all samples. 
- 
-Pipeline requirement
---------------------
-1. Install programs: `tophat`, `cufflinks`, `bowtie`, `bedtools`, `samtools`, `fastq-mcf`, `fastqc`, and `htseq-count`;
-2. Install Jim Kent's executable programms: http://hgdownload.cse.ucsc.edu/admin/exe/;
-4. Install R and bioconductor packages: `DESeq2`, `MatrixEQTL`, `SPIA` etc.
-3. Add path of the executable programs to the `$PATH`;
+### Phase 2: Phenotype & Covariate Prep ###
+Parallel to the genotype work, you need to prepare and perform QC on your expression (TPM) and/or splicing (PSI) data.
 
-Pipeline structure
-------------------
+build_expression_matrix_for_QTL.sh: Normalizes the TPMs (e.g., TMM normalization, log transformation, and Inverse Normal Transformation) to make them suitable for linear regression and aggregates expression data from various samples/batches into a single master file.
+prepare_joint_TPM_inputs.sh: aggregate individual RNA-seq expression files into a single, filtered, and *tissue-specific* expression matrix formatted for eQTL analysis. Most RNAseq QC is performed in this script.
+extract_targetALS_tissues_covariates.sh: Pulls the specific metadata you need (Age, Sex, RIN, Site, etc.) for the specific tissue cohort you are currently analyzing.
 
-Each sub-module has its own status hidden file (e.g. .status.$modulename.adaptorremoval). To check if any sample not completed at any step, use script below:
-```
-$grep touch ~/pipeline/modules/_RNAseq.sh | grep -v "#" | sed 's/.*modulename\.//g' | while read i; do echo $i `ll ~/neurogen/rnaseq_PD/run_output/*/.status._RNAseq.sh.$i | wc -l`; done
-```
+### Phase 3: Analysis-Specific Setup ###
+Formatting the inputs specifically for the eQTL/sQTL/circQTL engine (like Matrix eQTL).
 
-### Main script:
-RNAseq.pipeline.sh
-- Usage: `RNAseq.pipeline.sh /data/neurogen/rnaseq_PD/rawfiles`
-- Function: Main script for submitting RNAseq data analysis jobs to high-properformance computing cluster in batch. For now, it's configured to support only HPC environment with LSF job scheduler.
-- Input: absolute path of folder for the raw fastq files
-- Output: Tophat/Cufflinks/htseq-count/callSNP etc. runs for each sample using both multiple and unique mappers
+prep_xQTL.sh: These scripts align the sample IDs between your genotype matrix, your expression/splicing/circ matrix, and your covariates to ensure they are in the exact same order and matched properly. These scripts also contain a subset of additional QC parameters, specifically regarding RNA extraction quality (RIN & PMI)
 
-### Modules:
-#### _RNAseq.sh
-- Usage: _RNAseq.sh HC_BN10-39_2.R1.fastq.gz HC_BN10-39_2.R2.fastq.gz
-- Function: Routine steps for pair-end RNAseq data
-- Input: a pair of fastq files from PE RNAsequencing
-- Output: BAM/SAM (from alignment), BED/GTF (from assembly) etc. 
-
-List of sub-moduels in the core script _RNAseq.sh:
-```
-$ grep touch ~/pipeline/modules/_RNAseq.sh | grep -v "#" | sed 's/.*modulename\.//g'
-adaptorremoval 
-shortReadsExtract 
-shortReadsExtract_stemloop
-fastqc
-mapping
-circRNA
-sam2bam
-bam2stat
-sam2bw
-rpm_vs_coverage
-cufflinks.multi.denovo
-cufflinks 
-htseqcount
-metaexon
-uniq
-uniq.sam2bw
-uniq.bam2stat
-cufflinks.denovo
-uniq.bam2annotation
-uniq.normalize
-uniq.cufflinks.rpkm
-uniq.cuffquant.rpkm
-uniq.htseqcount
-uniq.metaexon
-makelinks
-```
+### Phase 4: Execution ###
+run_xQTL.sh: The final step that performs the actual association testing between your filtered variants and the expression/splicing traits.
