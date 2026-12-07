@@ -46,9 +46,11 @@ p.add_argument('--min-reads',type=int,default=5,help='Minimum cluster reads per 
 p.add_argument('--min-carriers',type=int,default=5,help='Minimum samples with at least one junction read')
 p.add_argument('--min-tpm',type=float,default=1.0,help='Minimum median RBP TPM')
 p.add_argument('--fdr',type=float,default=0.05)
+p.add_argument('--encode-dir',type=Path,default=REF/'ENCODE/eCLIP_GRCh38')
+p.add_argument('--encode-max-kb',type=float,default=1000,help='Maximum peak distance in kb for ENCODE candidate selection')
 p.add_argument('--max-map-edges',type=int,default=1000,help='Maximum edges displayed in HTML; all significant results remain in tables')
 a=p.parse_args()
-TASKS=[('target','Motor_Cortex'),('target','Cervical_Spinal_Cord'),('target','Lumbar_Spinal_Cord'),('target','Frontal_Cortex'),('target','Cerebellum'),('answer','iPSC_Motor_Neuron')]
+TASKS=[('answer','iPSC_Motor_Neuron'),('target','Motor_Cortex'),('target','Cervical_Spinal_Cord'),('target','Lumbar_Spinal_Cord'),('target','Frontal_Cortex'),('target','Cerebellum')]
 task=int(os.environ.get('SLURM_ARRAY_TASK_ID','-1'))
 if task not in range(6): sys.exit('Submit as array with sbatch, or set SLURM_ARRAY_TASK_ID=0..5')
 a.cohort,tissue_selected=TASKS[task]
@@ -85,6 +87,95 @@ for (c,s,_),exons in transcripts.items():
   if left[1]<right[0]: annotated.add((c,s,left[1],right[0]))
 del transcripts
 print('RBP symbols:',len(symbols),'mapped Ensembl IDs:',len(gene_symbols),'annotated junctions:',len(annotated),flush=True)
+
+from bisect import bisect_right
+
+class PeakIndex:
+    def __init__(self, peaks):
+        # Entries are (start0, end0, payload); BED is zero-based, half-open.
+        self.entries = sorted(peaks, key=lambda p: (p[0], p[1]))
+        self.starts = [p[0] for p in self.entries]
+        self.prefix_max_end = []
+        self.prefix_max_index = []
+        max_end = -1
+        for i, (_, end, _) in enumerate(self.entries):
+            if end > max_end:
+                max_end, max_i = end, i
+            self.prefix_max_end.append(max_end)
+            self.prefix_max_index.append(max_i)
+    def nearest(self, point0):
+        i = bisect_right(self.starts, point0) - 1
+        hits = []
+        if i >= 0:
+            j = self.prefix_max_index[i]
+            start, end, payload = self.entries[j]
+            hits.append((max(0, point0 - (end - 1)), start, end, payload))
+        if i + 1 < len(self.entries):
+            start, end, payload = self.entries[i + 1]
+            hits.append((max(0, start - point0), start, end, payload))
+        return min(hits, default=None, key=lambda x: (x[0], x[1], x[2]))
+
+def match(index, chrom, strand, rbp, start1, end1):
+    """Return closest peak for matching RBP/chromosome/strand, or None."""
+    tree = index.get((rbp, chrom.removeprefix('chr'), strand))
+    if tree is None:
+        return None
+    choices = [tree.nearest(start1 - 1), tree.nearest(end1 - 1)]
+    return min((x for x in choices if x is not None), default=None, key=lambda x: (x[0], x[1], x[2]))
+
+
+def load_encode_peaks(folder):
+ meta=pd.read_csv(folder/'metadata.tsv',sep='\t',dtype=str).fillna('')
+ meta=meta[(meta['File format']=='bed narrowPeak') & (meta['File assembly']=='GRCh38') & (meta['Output type']=='peaks') & (meta['File Status']=='released')]
+ if meta.empty: raise RuntimeError('No matching ENCODE peak files')
+ peaks=defaultdict(list); missing=[]; invalid=0
+ for row in meta.to_dict('records'):
+  accession=row['File accession']; path=folder/(accession+'.bed.gz')
+  if not path.is_file(): missing.append(accession); continue
+  target=re.sub(r'-human$','',row['Experiment target'],flags=re.I).strip()
+  details={'rbp':target,'cell_type':row['Biosample term name'],'replicate':row['Biological replicate(s)'],'file':accession,'experiment':row['Experiment accession'],'analysis':row.get('File analysis title','')}
+  with gzip.open(path,'rt') as f:
+   for line in f:
+    parts=line.split()
+    if len(parts)<6 or parts[5] not in ('+','-'): invalid+=1; continue
+    try: left,right=int(parts[1]),int(parts[2])
+    except ValueError: invalid+=1; continue
+    if left<0 or right<=left: invalid+=1; continue
+    
+    try: score=float(parts[6])
+    except (ValueError,IndexError): continue
+    if not math.isfinite(score): continue
+    peaks[(target,chrom(parts[0]),parts[5],details['cell_type'])].append((left,right,dict(details,score=score)))
+ if missing: raise RuntimeError('Missing ENCODE peak files: '+','.join(missing))
+ print('ENCODE peak indexes:',len(peaks),'invalid lines:',invalid,flush=True)
+ return {k:PeakIndex(v) for k,v in peaks.items()}
+
+def closest_peaks(idx,edge):
+ # Keep the distance/enrichment Pareto frontier for each RBP and cell type.
+ # A dominated peak cannot satisfy a pair of cutoffs that its dominator fails.
+ from bisect import bisect_right
+ result=[]; radius=int(a.encode_max_kb*1000)
+ for rbp in edge['rbp_gene'].split(';'):
+  for cell in ('K562','HepG2','adrenal gland'):
+   tree=idx.get((rbp,chrom(edge['chrom']),edge['strand'],cell))
+   if tree is None: continue
+   candidates=[]; seen=set()
+   for point in (int(edge['start'])-1,int(edge['end'])-1):
+    i=bisect_right(tree.starts,point+radius)-1
+    while i>=0 and tree.prefix_max_end[i]>=point-radius+1:
+     left,right,details=tree.entries[i]
+     distance=min(max(left-q,q-(right-1),0) for q in (int(edge['start'])-1,int(edge['end'])-1))
+     if distance<=radius:
+      key=(left,right,details['file'])
+      if key not in seen: candidates.append((distance,left,right,details));seen.add(key)
+     i-=1
+   candidates.sort(key=lambda x:(x[0],-x[3]['score'],x[1],x[2],x[3]['file']))
+   best={}
+   for dist,left,right,details in candidates:
+    group=(details['experiment'],details['replicate'])
+    if details['score']>best.get(group,float('-inf')):
+     best[group]=details['score'];result.append(dict(details,distance_bp=int(dist),start=int(left),end=int(right)))
+ return result
 
 def read_junc(path):
  d=Counter()
@@ -264,8 +355,19 @@ def run(cohort):
   ev=sig.groupby('junction_id',as_index=False).agg(n_rbps=('rbp_ensembl','nunique'),rbps=('rbp_gene',lambda x:';'.join(sorted(set(x)))))
   rbp.to_csv(out/'rbp_to_junctions.tsv',sep='\t',index=False); ev.to_csv(out/'junction_to_rbps.tsv',sep='\t',index=False)
   # Embed sample-level observations only for displayed edges. Raw points and adjusted statistics are distinct.
-  edges=sig.head(a.max_map_edges).to_dict('records')
-  wanted={e['junction_id'] for e in edges}; event_data={}
+  broad_edges=sig.head(a.max_map_edges).to_dict('records')
+  print('Loading ENCODE peak files...',flush=True)
+  peak_index=load_encode_peaks(a.encode_dir)
+  encode_edges=[]
+  for row in sig.itertuples(index=False):
+   edge=row._asdict()
+   evidence=closest_peaks(peak_index,edge)
+   if evidence and min(x['distance_bp'] for x in evidence)<=a.encode_max_kb*1000:
+    edge['encode_peaks']=evidence; encode_edges.append(edge)
+    if len(encode_edges)>=a.max_map_edges: break
+  print('ENCODE-supported selected:',len(encode_edges),flush=True)
+  edges=broad_edges+encode_edges
+  wanted={e['junction_id'] for e in edges}; event_data={} 
   for c,st,ivs in clusters:
    keys=[(c,st,l,r) for l,r in ivs]
    ids=[f'chr{c}:{st}:{l}-{r}' for l,r in ivs]
@@ -279,9 +381,10 @@ def run(cohort):
    mask=valid & (total>=a.min_reads) & np.isfinite(logged[:,i]);
    edge['points']=[[float(x),float(y)] for x,y in zip(logged[mask,i],counts[mask]/total[mask])]
    if len(edge['points']) != int(edge['n_samples']): raise ValueError('Plot sample count differs from model')
-  data=json.dumps(edges,allow_nan=False).replace('</','<\\/')
-  html='''<!doctype html><meta charset="utf-8"><title>RBP–junction associations</title><style>body{font:14px Arial;margin:20px}main{display:flex;align-items:flex-start;gap:18px}#map{border:1px solid #ddd}#panel{position:sticky;top:10px;width:420px}.edge{cursor:pointer;stroke-opacity:.5}.hit{stroke:transparent;stroke-width:14;cursor:pointer}.node{font-size:11px;cursor:pointer}.node.selected{font-weight:bold;fill:#8b3200}#scatter{border:1px solid #ddd}button,input{padding:6px;margin:5px}</style><h2>RBP–unannotated junction associations</h2><p>Click an RBP or junction to show its connections. Click a line for a scatterplot. Red/blue lines: positive/negative adjusted association; thicker lines indicate stronger |adjusted r|.</p><input id="q" placeholder="Search RBP, gene or junction"><button id="reset">Show all</button><div id="count"></div><main><svg id="map"></svg><aside id="panel"><h3>Association details</h3><div id="info">Select a line.</div><svg id="scatter" width="410" height="340"></svg><div id="pointinfo">Click a point to see how many samples have exactly those values.</div><div><label for="yscale">Y-axis scale: </label><select id="yscale"><option value="full">0–100%</option><option value="auto">Autoscale</option></select></div><p>The red line is the ordinary, unadjusted linear fit to the displayed points. Adjusted r and p come from the original covariate-adjusted model; they need not match the red line.</p></aside></main><script>const E=DATA;const N='http://www.w3.org/2000/svg',svg=document.querySelector('#map'),scatter=document.querySelector('#scatter');let selected=null,query='',selectedEdge=null;const abs=E.map(e=>Math.abs(e.partial_r)),min=Math.min(...abs),max=Math.max(...abs);function width(r){return max>min?1.5+5*(Math.abs(r)-min)/(max-min):3}function el(p,n,a){let z=document.createElementNS(N,n);for(let k in a)z.setAttribute(k,a[k]);p.appendChild(z);return z}function txt(p,x,y,t,attr={}){let z=el(p,'text',{x,y,...attr});z.textContent=t;return z}function detail(e){selectedEdge=e;document.querySelector('#info').textContent=e.rbp_gene+' — '+e.junction_genes+' | '+e.junction_id+' | adjusted r='+e.partial_r.toPrecision(3)+' | adjusted p='+e.p_value.toExponential(2)+' | FDR='+e.fdr.toExponential(2)+' | n='+e.n_samples;scatter.replaceChildren();let p=e.points.filter(v=>Number.isFinite(v[0])&&Number.isFinite(v[1]));if(!p.length)return;let lo=Math.min(...p.map(v=>v[0])),hi=Math.max(...p.map(v=>v[0]));if(hi===lo){lo-=.5;hi+=.5}let ymin=0,ymax=1;if(document.querySelector('#yscale').value==='auto'){let ys=p.map(v=>v[1]);let mn=Math.min(...ys),mx=Math.max(...ys);let pad=Math.max((mx-mn)*.08,.005);ymin=Math.max(0,mn-pad);ymax=Math.min(1,mx+pad);if(ymax<=ymin){ymin=Math.max(0,mn-.01);ymax=Math.min(1,mx+.01)}}let X=x=>65+310*(x-lo)/(hi-lo),Y=y=>270-240*(y-ymin)/(ymax-ymin);el(scatter,'line',{x1:65,y1:270,x2:375,y2:270,stroke:'black'});el(scatter,'line',{x1:65,y1:30,x2:65,y2:270,stroke:'black'});for(let i=0;i<=5;i++){let y=270-48*i;el(scatter,'line',{x1:60,y1:y,x2:65,y2:y,stroke:'black'});txt(scatter,51,y+4,((ymin+(ymax-ymin)*i/5)*100).toFixed((ymax-ymin)<.1?1:0)+'%',{'text-anchor':'end','font-size':11})}for(let i=0;i<=4;i++){let x=65+310*i/4;txt(scatter,x,288,(lo+(hi-lo)*i/4).toFixed(1),{'text-anchor':'middle','font-size':10})}let mx=p.reduce((a,v)=>a+v[0],0)/p.length,my=p.reduce((a,v)=>a+v[1],0)/p.length,ss=p.reduce((a,v)=>a+(v[0]-mx)**2,0),sy=p.reduce((a,v)=>a+(v[1]-my)**2,0),cross=p.reduce((a,v)=>a+(v[0]-mx)*(v[1]-my),0);if(ss>0){let slope=cross/ss;let y1=my+slope*(lo-mx),y2=my+slope*(hi-mx);let t0=0,t1=1,dy=y2-y1;if(dy!==0){let a=(ymin-y1)/dy,b=(ymax-y1)/dy;t0=Math.max(0,Math.min(a,b));t1=Math.min(1,Math.max(a,b))}else if(y1<ymin||y1>ymax)t1=-1;if(t0<=t1)el(scatter,'line',{x1:X(lo+(hi-lo)*t0),y1:Y(y1+dy*t0),x2:X(lo+(hi-lo)*t1),y2:Y(y1+dy*t1),stroke:'#d82323','stroke-width':2});}let overlap=new Map();p.forEach(([x,y])=>{let key=JSON.stringify([x,y]);let item=overlap.get(key)||{x,y,n:0};item.n++;overlap.set(key,item)});for(let v of overlap.values()){let dot=el(scatter,'circle',{cx:X(v.x),cy:Y(v.y),r:Math.min(8,2.5+Math.log2(v.n)),fill:'#286fa7',opacity:.75,style:'cursor:pointer'});let title=el(dot,'title',{});title.textContent=v.n+' sample(s) at exactly this point';dot.onclick=()=>{document.querySelector('#pointinfo').textContent=v.n+' sample(s) at this exact point; log₁₀(TPM + 1) = '+v.x.toPrecision(4)+', junction usage = '+(100*v.y).toPrecision(4)+'%'}};txt(scatter,220,320,'RBP expression: log₁₀(TPM + 1)',{'text-anchor':'middle','font-size':12});txt(scatter,15,150,'Junction usage (%)',{transform:'rotate(-90 15 150)','text-anchor':'middle','font-size':12});txt(scatter,70,45,'Adjusted p = '+e.p_value.toExponential(2),{'font-size':11});txt(scatter,70,60,'Pearson r = '+(ss&&sy?(cross/Math.sqrt(ss*sy)).toFixed(3):'N/A'),{'font-size':11})}function render(){svg.replaceChildren();let q=query.toLowerCase();let subset=E.filter(e=>(!selected||(selected.side==='rbp'?e.rbp_gene===selected.value:e.junction_id===selected.value))&&(!q||(e.rbp_gene+' '+e.junction_id+' '+e.junction_genes).toLowerCase().includes(q)));let L=[...new Set(subset.map(e=>e.rbp_gene))].sort(),R=[...new Set(subset.map(e=>e.junction_id))].sort();svg.setAttribute('width',1120);svg.setAttribute('height',Math.max(400,24*Math.max(L.length,R.length)+60));document.querySelector('#count').textContent=subset.length+' of '+E.length+' displayed connections';for(const e of subset){let a={x1:220,y1:30+24*L.indexOf(e.rbp_gene),x2:610,y2:30+24*R.indexOf(e.junction_id)};el(svg,'line',{...a,class:'edge',stroke:e.partial_r>0?'#d45d57':'#447bb5','stroke-width':width(e.partial_r)});let hit=el(svg,'line',{...a,class:'hit'});hit.onclick=()=>detail(e)}L.forEach((v,i)=>{let t=txt(svg,10,34+24*i,v,{class:'node'+(selected?.value===v?' selected':'')});t.onclick=()=>{selected=selected?.side==='rbp'&&selected.value===v?null:{side:'rbp',value:v};render()}});R.forEach((v,i)=>{let e=subset.find(x=>x.junction_id===v),t=txt(svg,620,34+24*i,e.junction_genes+' | '+v,{class:'node'+(selected?.value===v?' selected':'')});t.onclick=()=>{selected=selected?.side==='junction'&&selected.value===v?null:{side:'junction',value:v};render()}})}document.querySelector('#yscale').onchange=()=>{if(selectedEdge)detail(selectedEdge)};document.querySelector('#reset').onclick=()=>{selected=null;query='';document.querySelector('#q').value='';render()};document.querySelector('#q').oninput=e=>{query=e.target.value;render()};render();</script>'''.replace('DATA',data)
-  (out/'matching_map.html').write_text(html)
+  for map_kind,edges in [('ALL_RBPs',broad_edges),('ENCODE_RBPs',encode_edges)]:
+   data=json.dumps(edges,allow_nan=False).replace('</','<\\/')
+   html='''<!doctype html><meta charset="utf-8"><title>RBP–junction associations</title><style>body{font:14px Arial;margin:20px}main{display:flex;align-items:flex-start;gap:18px}#map{border:1px solid #ddd}#panel{position:sticky;top:10px;width:420px}.edge{cursor:pointer;stroke-opacity:.5}.hit{stroke:transparent;stroke-width:14;cursor:pointer}.node{font-size:11px;cursor:pointer}.node.selected{font-weight:bold;fill:#8b3200}#scatter{border:1px solid #ddd}button,input{padding:6px;margin:5px}</style><h2>RBP–unannotated junction associations</h2><p>Click an RBP or junction to show its connections. Click a line for a scatterplot. Red/blue lines: positive/negative adjusted association; thicker lines indicate stronger |adjusted r|.</p><div id="encode-controls" style="display:none">ENCODE binding-site distance cutoff: <input type="range" id="distance" min="0" max="20" value="0" step="1"><span id="distance-value">1</span> kb; minimum peak enrichment (column 7): <input type="range" id="enrichment" min="0" max="10" value="0" step="0.5"><span id="enrichment-value">0</span>; ENCODE cell type: <select id="cell"><option value="all">All</option><option>K562</option><option>HepG2</option><option>adrenal gland</option></select></div><input id="q" placeholder="Search RBP, gene or junction"><button id="reset">Show all</button><div id="count"></div><main><svg id="map"></svg><aside id="panel"><h3>Association details</h3><div id="info">Select a line.</div><svg id="scatter" width="410" height="340"></svg><div id="pointinfo">Click a point to see how many samples have exactly those values.</div><div><label for="yscale">Y-axis scale: </label><select id="yscale"><option value="full">0–100%</option><option value="auto">Autoscale</option></select></div><p>The red line is the ordinary, unadjusted linear fit to the displayed points. Adjusted r and p come from the original covariate-adjusted model; they need not match the red line.</p></aside></main><script>const E=DATA;const N='http://www.w3.org/2000/svg',svg=document.querySelector('#map'),scatter=document.querySelector('#scatter');let selected=null,query='',selectedEdge=null; const kb=()=>Number(document.querySelector('#distance').value)===0?1:Number(document.querySelector('#distance').value)*50; const isEncode=E.some(e=>e.encode_peaks);document.querySelector('#encode-controls').style.display=isEncode?'block':'none';const abs=E.map(e=>Math.abs(e.partial_r)),min=Math.min(...abs),max=Math.max(...abs);function width(r){return max>min?1.5+5*(Math.abs(r)-min)/(max-min):3}function el(p,n,a){let z=document.createElementNS(N,n);for(let k in a)z.setAttribute(k,a[k]);p.appendChild(z);return z}function txt(p,x,y,t,attr={}){let z=el(p,'text',{x,y,...attr});z.textContent=t;return z}function detail(e){selectedEdge=e;document.querySelector('#info').textContent=e.rbp_gene+' — '+e.junction_genes+' | '+e.junction_id+' | adjusted r='+e.partial_r.toPrecision(3)+' | adjusted p='+e.p_value.toExponential(2)+' | FDR='+e.fdr.toExponential(2)+' | n='+e.n_samples;if(e.encode_peaks){let allowed=e.encode_peaks.filter(v=>(document.querySelector('#cell').value==='all'||v.cell_type===document.querySelector('#cell').value)&&v.distance_bp<=kb()*1000&&v.score>=Number(document.querySelector('#enrichment').value)).sort((a,b)=>a.distance_bp-b.distance_bp);if(allowed.length){let v=allowed[0];document.querySelector('#info').textContent+=' | ENCODE '+v.rbp+' '+v.cell_type+' replicate '+v.replicate+' '+(v.distance_bp/1000).toFixed(3)+' kb; peak score '+v.score.toFixed(3)+'; '+v.file+' / '+v.experiment}}scatter.replaceChildren();let p=e.points.filter(v=>Number.isFinite(v[0])&&Number.isFinite(v[1]));if(!p.length)return;let lo=Math.min(...p.map(v=>v[0])),hi=Math.max(...p.map(v=>v[0]));if(hi===lo){lo-=.5;hi+=.5}let ymin=0,ymax=1;if(document.querySelector('#yscale').value==='auto'){let ys=p.map(v=>v[1]);let mn=Math.min(...ys),mx=Math.max(...ys);let pad=Math.max((mx-mn)*.08,.005);ymin=Math.max(0,mn-pad);ymax=Math.min(1,mx+pad);if(ymax<=ymin){ymin=Math.max(0,mn-.01);ymax=Math.min(1,mx+.01)}}let X=x=>65+310*(x-lo)/(hi-lo),Y=y=>270-240*(y-ymin)/(ymax-ymin);el(scatter,'line',{x1:65,y1:270,x2:375,y2:270,stroke:'black'});el(scatter,'line',{x1:65,y1:30,x2:65,y2:270,stroke:'black'});for(let i=0;i<=5;i++){let y=270-48*i;el(scatter,'line',{x1:60,y1:y,x2:65,y2:y,stroke:'black'});txt(scatter,51,y+4,((ymin+(ymax-ymin)*i/5)*100).toFixed((ymax-ymin)<.1?1:0)+'%',{'text-anchor':'end','font-size':11})}for(let i=0;i<=4;i++){let x=65+310*i/4;txt(scatter,x,288,(lo+(hi-lo)*i/4).toFixed(1),{'text-anchor':'middle','font-size':10})}let mx=p.reduce((a,v)=>a+v[0],0)/p.length,my=p.reduce((a,v)=>a+v[1],0)/p.length,ss=p.reduce((a,v)=>a+(v[0]-mx)**2,0),sy=p.reduce((a,v)=>a+(v[1]-my)**2,0),cross=p.reduce((a,v)=>a+(v[0]-mx)*(v[1]-my),0);if(ss>0){let slope=cross/ss;let y1=my+slope*(lo-mx),y2=my+slope*(hi-mx);let t0=0,t1=1,dy=y2-y1;if(dy!==0){let a=(ymin-y1)/dy,b=(ymax-y1)/dy;t0=Math.max(0,Math.min(a,b));t1=Math.min(1,Math.max(a,b))}else if(y1<ymin||y1>ymax)t1=-1;if(t0<=t1)el(scatter,'line',{x1:X(lo+(hi-lo)*t0),y1:Y(y1+dy*t0),x2:X(lo+(hi-lo)*t1),y2:Y(y1+dy*t1),stroke:'#d82323','stroke-width':2});}let overlap=new Map();p.forEach(([x,y])=>{let key=JSON.stringify([x,y]);let item=overlap.get(key)||{x,y,n:0};item.n++;overlap.set(key,item)});for(let v of overlap.values()){let dot=el(scatter,'circle',{cx:X(v.x),cy:Y(v.y),r:Math.min(8,2.5+Math.log2(v.n)),fill:'#286fa7',opacity:.75,style:'cursor:pointer'});let title=el(dot,'title',{});title.textContent=v.n+' sample(s) at exactly this point';dot.onclick=()=>{document.querySelector('#pointinfo').textContent=v.n+' sample(s) at this exact point; log₁₀(TPM + 1) = '+v.x.toPrecision(4)+', junction usage = '+(100*v.y).toPrecision(4)+'%'}};txt(scatter,220,320,'RBP expression: log₁₀(TPM + 1)',{'text-anchor':'middle','font-size':12});txt(scatter,15,150,'Junction usage (%)',{transform:'rotate(-90 15 150)','text-anchor':'middle','font-size':12});txt(scatter,70,45,'Adjusted p = '+e.p_value.toExponential(2),{'font-size':11});txt(scatter,70,60,'Pearson r = '+(ss&&sy?(cross/Math.sqrt(ss*sy)).toFixed(3):'N/A'),{'font-size':11})}function render(){svg.replaceChildren();let q=query.toLowerCase();let subset=E.filter(e=>(!isEncode||e.encode_peaks.some(v=>(document.querySelector('#cell').value==='all'||v.cell_type===document.querySelector('#cell').value)&&v.distance_bp<=kb()*1000&&v.score>=Number(document.querySelector('#enrichment').value)))&&(!selected||(selected.side==='rbp'?e.rbp_gene===selected.value:e.junction_id===selected.value))&&(!q||(e.rbp_gene+' '+e.junction_id+' '+e.junction_genes).toLowerCase().includes(q)));let L=[...new Set(subset.map(e=>e.rbp_gene))].sort(),R=[...new Set(subset.map(e=>e.junction_id))].sort();svg.setAttribute('width',1120);svg.setAttribute('height',Math.max(400,24*Math.max(L.length,R.length)+60));document.querySelector('#count').textContent=subset.length+' of '+E.length+' displayed connections';for(const e of subset){let a={x1:220,y1:30+24*L.indexOf(e.rbp_gene),x2:610,y2:30+24*R.indexOf(e.junction_id)};el(svg,'line',{...a,class:'edge',stroke:e.partial_r>0?'#d45d57':'#447bb5','stroke-width':width(e.partial_r)});let hit=el(svg,'line',{...a,class:'hit'});hit.onclick=()=>detail(e)}L.forEach((v,i)=>{let t=txt(svg,10,34+24*i,v,{class:'node'+(selected?.value===v?' selected':'')});t.onclick=()=>{selected=selected?.side==='rbp'&&selected.value===v?null:{side:'rbp',value:v};render()}});R.forEach((v,i)=>{let e=subset.find(x=>x.junction_id===v),t=txt(svg,620,34+24*i,e.junction_genes+' | '+v,{class:'node'+(selected?.value===v?' selected':'')});t.onclick=()=>{selected=selected?.side==='junction'&&selected.value===v?null:{side:'junction',value:v};render()}})}document.querySelector('#yscale').onchange=()=>{if(selectedEdge)detail(selectedEdge)};document.querySelector('#distance').oninput=()=>{document.querySelector('#distance-value').textContent=kb();render()};document.querySelector('#enrichment').oninput=()=>{document.querySelector('#enrichment-value').textContent=document.querySelector('#enrichment').value;render()};document.querySelector('#cell').onchange=render;document.querySelector('#reset').onclick=()=>{selected=null;query='';document.querySelector('#q').value='';render()};document.querySelector('#q').oninput=e=>{query=e.target.value;render()};render();</script>'''.replace('DATA',data)
+   (out/f'{tissue_name}_{map_kind}_matching_map.html').write_text(html)
   (out/'analysis_summary.json').write_text(json.dumps(dict(cohort=cohort,tissue=tissue.name,samples=len(samples),complete_cases=int(valid.sum()),covariates=covused,tested_events=tested_events,tested_pairs=total_pairs,significant_pairs=len(sig),fdr_threshold=a.fdr,shared_cluster='junctions connected by shared splice site; pooled junction reads >= 5',coordinate_convention='junc end + 1; compare exon-end to next exon-start',map_edges=min(len(sig),a.max_map_edges)),indent=2))
   print(cohort,tissue.name,'tested pairs',total_pairs,'significant',len(sig),flush=True)
   marker.write_text(json.dumps({'settings':fingerprint,'tested_pairs':total_pairs,'significant_pairs':len(sig)}))
