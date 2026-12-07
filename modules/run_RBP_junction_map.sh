@@ -15,12 +15,12 @@ if [[ ! -x "$TASK_PYTHON" ]]; then
     echo "ERROR: Python executable not found: $TASK_PYTHON" >&2
     exit 1
 fi
-"$TASK_PYTHON" -c 'import sys, numpy, pandas, scipy; print("Python:", sys.executable); print("numpy:", numpy.__version__, "pandas:", pandas.__version__, "scipy:", scipy.__version__)' || {
+"$TASK_PYTHON" -I -c 'import sys, numpy, pandas, scipy; print("Python:", sys.executable); print("numpy:", numpy.__version__, "pandas:", pandas.__version__, "scipy:", scipy.__version__)' || {
     echo "ERROR: Install numpy, pandas and scipy in this Python environment, or set TASK_PYTHON to a suitable Python executable." >&2
     exit 1
 }
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-"$TASK_PYTHON" -u - "$@" <<'PY'
+"$TASK_PYTHON" -I -u - "$@" <<'PY'
 import argparse, csv, gzip, json, math, re, sys, sqlite3, hashlib, os
 from pathlib import Path
 from collections import defaultdict, Counter
