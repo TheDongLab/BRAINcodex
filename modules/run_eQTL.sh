@@ -78,7 +78,7 @@ export INTERACTION_VARIABLE
 if [[ "$INTERACTION_VARIABLE" != is_als && "$INTERACTION_VARIABLE" != STMN2_z ]]; then echo "ERROR: Unsupported INTERACTION_VARIABLE" >&2; exit 1; fi
 if [[ "$INTERACTION_VARIABLE" == STMN2_z ]]; then
     if [[ "$RUN_TYPE" != interaction || "$MODE" != gene || -n "$SUB_DIR" ]]; then echo "ERROR: STMN2_z requires gene interaction mode and no subdirectory argument" >&2; exit 1; fi
-    if [[ "$EXPERIMENT" != target_ALS || "$TISSUE_DIR" != Lumbar_Spinal_Cord ]]; then echo "ERROR: Only the validated Target ALS lumbar STMN2 inputs are supported" >&2; exit 1; fi
+    if [[ "$EXPERIMENT" != target_ALS ]]; then echo "ERROR: STMN2 mode currently supports Target ALS only" >&2; exit 1; fi
     INDIR="$BASE/$TISSUE_DIR/eQTL/STMN2_CE_results"
 fi
 
