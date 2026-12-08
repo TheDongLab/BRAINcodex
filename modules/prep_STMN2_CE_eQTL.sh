@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # Usage: sbatch prep_STMN2_CE_eQTL.sh TISSUE [minimum_depth]
-# SAMPLE_AUDIT must provide a verified donor-to-RNA-sample mapping and tissue_status.
+# Mapping is inferred from source expression and saved to donor_sample_mapping_audit.tsv.
 
 export EXPERIMENT="${EXPERIMENT:-target_ALS}"
 if [[ $# -lt 1 || -z "$1" ]]; then
@@ -22,12 +22,6 @@ export MIN_JUNCTION_READS="${2:-10}"
 export BASE="${BASE:-$HOME/donglab/data/$EXPERIMENT}"
 export INPUT_DIR="${INPUT_DIR:-$BASE/$TISSUE/eQTL}"
 export OUTDIR="${OUTDIR:-$INPUT_DIR/STMN2_CE_results}"
-if [[ "$TISSUE" == Lumbar_Spinal_Cord ]]; then
-    DEFAULT_SAMPLE_AUDIT="$BASE/QTL/STMN2_interaction_scores/lumbar_stmn2_sample_audit.tsv"
-else
-    DEFAULT_SAMPLE_AUDIT="$BASE/QTL/STMN2_interaction_scores/${TISSUE}_stmn2_sample_audit.tsv"
-fi
-export SAMPLE_AUDIT="${SAMPLE_AUDIT:-$DEFAULT_SAMPLE_AUDIT}"
 export JUNCTION_TABLE="${JUNCTION_TABLE:-$BASE/QTL/tdp43_cryptic_splicing_events/sample_cryptic_splicing.tsv}"
 if [[ "$EXPERIMENT" != target_ALS ]]; then
     echo "ERROR: Only Target ALS is supported." >&2; exit 1
@@ -86,6 +80,78 @@ print(f'Expression audit saved: {audit}; {passed}/{len(keys)} genes pass; minimu
 PYAUDIT
 exit 0
 fi
+
+# Match prepared expression donors to source RNA samples using 100 shared genes.
+python3 - <<'PYMAP'
+import csv, math, os, re, tempfile
+from pathlib import Path
+root=Path(os.environ['BASE']); out=Path(os.environ['OUTDIR']); tissue=os.environ['TISSUE']
+metadata=root/'QTL/expression_sample_metadata.csv'
+source=root/'QTL/expression_matrix.txt'
+prepared=Path(os.environ['INPUT_DIR'])/f'expression_{tissue}.txt'
+for p in (metadata,source,prepared):
+ if not p.is_file(): raise SystemExit(f'Missing mapping input: {p}')
+def norm(x): return x.strip().replace('-', '_')
+def source_key(x): return re.sub(r'_[xy]$', '', norm(x))
+def tissue_key(x):
+ x=re.sub(r'[^a-z0-9]+',' ',x.lower()).strip()
+ if 'cerebell' in x: return 'Cerebellum'
+ if 'frontal' in x: return 'Frontal_Cortex'
+ if 'cervical' in x: return 'Cervical_Spinal_Cord'
+ if 'lumbar' in x or 'lumbosacral' in x: return 'Lumbar_Spinal_Cord'
+ if 'motor' in x or 'ba4' in x: return 'Motor_Cortex'
+ return ''
+metadata_by_donor={}
+with metadata.open(newline='') as f:
+ reader=csv.DictReader(f)
+ if not {'externalsampleid','externalsubjectid','tissue'}.issubset(reader.fieldnames or []): raise SystemExit('Invalid expression_sample_metadata.csv columns')
+ for row in reader:
+  d=row['externalsubjectid'].strip(); sample=row['externalsampleid'].strip(); t=row['tissue'].strip()
+  if d and sample: metadata_by_donor.setdefault(d,set()).add((norm(sample),t,tissue_key(t)))
+def read_first(path, n=100):
+ with path.open(newline='') as f:
+  reader=csv.reader(f,delimiter='\t'); header=next(reader)
+  if len(header)<2 or len(header)!=len(set(header)): raise SystemExit(f'Duplicate or empty columns: {path}')
+  rows={}
+  for row in reader:
+   if len(row)!=len(header): raise SystemExit(f'Wrong column count: {path}')
+   if row[0] in rows: raise SystemExit(f'Duplicate gene ID: {row[0]}')
+   rows[row[0]]=row[1:]
+   if len(rows)==n: break
+  if len(rows)<n: raise SystemExit(f'Fewer than {n} genes: {path}')
+ return header,rows
+sh,srows=read_first(source); ph,prows=read_first(prepared)
+common=[g for g in prows if g in srows]
+if len(common)<100: raise SystemExit(f'Only {len(common)} shared genes among first 100; inspect source and prepared matrices')
+source_indices={}
+for i,col in enumerate(sh[1:]): source_indices.setdefault(source_key(col),[]).append((i,col))
+rows=[]
+for pi,donor in enumerate(ph[1:]):
+ candidates={}
+ for sample,original,tk in metadata_by_donor.get(donor,set()):
+  for si,col in source_indices.get(sample,[]):
+   try:
+    pairs=[(float(prows[g][pi]),float(srows[g][si])) for g in common]
+    match=all(math.isfinite(a) and math.isfinite(b) and math.isclose(a,b,rel_tol=1e-8,abs_tol=1e-10) for a,b in pairs)
+   except (ValueError,IndexError): match=False
+   if match: candidates.setdefault((sample,tk),{'original_tissues':set(),'source_columns':set()}); candidates[(sample,tk)]['original_tissues'].add(original); candidates[(sample,tk)]['source_columns'].add(col)
+ if len(candidates)==1:
+  (sample,tk),info=next(iter(candidates.items()))
+  status='unique_match'; tissue_status=tissue if tk==tissue else 'non_matching_tissue'
+  original=' | '.join(sorted(info['original_tissues'])); cols=' | '.join(sorted(info['source_columns']))
+ else:
+  sample=''; tissue_status='unresolved'; status='no_match' if not candidates else 'multiple_matches'
+  original=''; cols=' | '.join(sorted(c[0]+' ['+c[1]+']' for c in candidates))
+ rows.append(dict(donor=donor,sample=sample,status=status,tissue_status=tissue_status,original_tissue=original,source_columns=cols,matching_samples=len(candidates),genes_compared=len(common)))
+out.mkdir(parents=True,exist_ok=True)
+audit=out/'donor_sample_mapping_audit.tsv'
+with tempfile.NamedTemporaryFile('w',dir=out,delete=False,newline='') as f:
+ tmp=f.name; w=csv.DictWriter(f,fieldnames=list(rows[0]),delimiter='\t'); w.writeheader(); w.writerows(rows)
+os.replace(tmp,audit)
+print(f'Mapping audit: {audit}; matched={sum(r["status"]=="unique_match" for r in rows)}, wrong_tissue={sum(r["tissue_status"]=="non_matching_tissue" for r in rows)}, unresolved={sum(r["status"]!="unique_match" for r in rows)}')
+if any(r['status']!='unique_match' for r in rows): raise SystemExit('Unresolved sample mappings; inspect mapping audit before continuing.')
+PYMAP
+export SAMPLE_AUDIT="$OUTDIR/donor_sample_mapping_audit.tsv"
 
 python3 - <<'PY'
 import csv, math, os, statistics, tempfile
