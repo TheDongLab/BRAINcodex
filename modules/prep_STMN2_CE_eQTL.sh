@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=prep_STMN2_CE_eQTL
-#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/prep_STMN2_CE_eQTL.out
-#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/prep_STMN2_CE_eQTL.err
+#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/prep_STMN2_CE_eQTL_%j.out
+#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/prep_STMN2_CE_eQTL_%j.err
 #SBATCH --partition=day
 #SBATCH --time=12:00:00
 #SBATCH --cpus-per-task=1
