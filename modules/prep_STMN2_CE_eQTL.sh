@@ -9,19 +9,28 @@
 
 set -euo pipefail
 
-# Usage: sbatch prep_STMN2_CE_eQTL.sh [tissue] [minimum_depth]
+# Usage: sbatch prep_STMN2_CE_eQTL.sh TISSUE [minimum_depth]
 # SAMPLE_AUDIT must provide a verified donor-to-RNA-sample mapping and tissue_status.
 
 export EXPERIMENT="${EXPERIMENT:-target_ALS}"
-export TISSUE="${1:-Lumbar_Spinal_Cord}"
+if [[ $# -lt 1 || -z "$1" ]]; then
+    echo "Usage: sbatch prep_STMN2_CE_eQTL.sh TISSUE [minimum_depth]" >&2
+    exit 1
+fi
+export TISSUE="$1"
 export MIN_JUNCTION_READS="${2:-10}"
 export BASE="${BASE:-$HOME/donglab/data/$EXPERIMENT}"
 export INPUT_DIR="${INPUT_DIR:-$BASE/$TISSUE/eQTL}"
 export OUTDIR="${OUTDIR:-$INPUT_DIR/STMN2_CE_results}"
-export SAMPLE_AUDIT="${SAMPLE_AUDIT:-$BASE/QTL/STMN2_interaction_scores/lumbar_stmn2_sample_audit.tsv}"
+if [[ "$TISSUE" == Lumbar_Spinal_Cord ]]; then
+    DEFAULT_SAMPLE_AUDIT="$BASE/QTL/STMN2_interaction_scores/lumbar_stmn2_sample_audit.tsv"
+else
+    DEFAULT_SAMPLE_AUDIT="$BASE/QTL/STMN2_interaction_scores/${TISSUE}_stmn2_sample_audit.tsv"
+fi
+export SAMPLE_AUDIT="${SAMPLE_AUDIT:-$DEFAULT_SAMPLE_AUDIT}"
 export JUNCTION_TABLE="${JUNCTION_TABLE:-$BASE/QTL/tdp43_cryptic_splicing_events/sample_cryptic_splicing.tsv}"
-if [[ "$EXPERIMENT" != target_ALS || "$TISSUE" != Lumbar_Spinal_Cord ]]; then
-    echo 'ERROR: Only the verified Target ALS lumbar mapping is supported currently. Other tissues and Answer ALS require a validated sample mapping and tissue-specific configuration.' >&2; exit 1
+if [[ "$EXPERIMENT" != target_ALS ]]; then
+    echo "ERROR: Only Target ALS is supported." >&2; exit 1
 fi
 if [[ ! "$MIN_JUNCTION_READS" =~ ^[1-9][0-9]*$ ]]; then echo 'ERROR: minimum depth must be a positive integer' >&2; exit 1; fi
 # Audit the already-prepared STMN2 cohort without rewriting its matrices.
@@ -116,15 +125,15 @@ rows=[]
 for d in donors:
  m=bydonor[d]; j=junctions.get(norm(m['sample'])); status='eligible'
  c=n=depth=None
- if m['tissue_status']!='lumbar': status='non_lumbar_or_unverified_tissue'
- elif j is None: status='missing_lumbar_junction_record'
+ if m['tissue_status'].strip().lower() not in {tissue.lower(), 'lumbar' if tissue == 'Lumbar_Spinal_Cord' else tissue.lower()}: status='wrong_or_unverified_tissue'
+ elif j is None: status='missing_tissue_junction_record'
  elif j['junction_status']!='ok': status='junction_'+j['junction_status']
  else:
   try: c=int(j['stmn2_cryptic_reads']); n=int(j['stmn2_canonical_reads']); depth=int(j['stmn2_junction_depth'])
   except (KeyError,ValueError): raise SystemExit(f'Invalid junction counts for {d}')
   if min(c,n,depth)<0 or c+n!=depth: raise SystemExit(f'Inconsistent junction counts for {d}')
   if depth<cutoff: status='below_minimum_depth'
- rows.append(dict(donor=d,sample=m['sample'],tissue_status=m['tissue_status'],junction_status=j['junction_status'] if j else '',cryptic_reads=c,canonical_reads=n,depth=depth,fraction=c/depth if depth else None,eligible_depth5=bool(j and m['tissue_status']=='lumbar' and j['junction_status']=='ok' and depth is not None and depth>=5),eligible_depth10=bool(j and m['tissue_status']=='lumbar' and j['junction_status']=='ok' and depth is not None and depth>=10),status=status))
+ rows.append(dict(donor=d,sample=m['sample'],tissue_status=m['tissue_status'],junction_status=j['junction_status'] if j else '',cryptic_reads=c,canonical_reads=n,depth=depth,fraction=c/depth if depth else None,eligible_depth5=bool(j and m['tissue_status'].strip().lower() in {tissue.lower(), 'lumbar' if tissue == 'Lumbar_Spinal_Cord' else tissue.lower()} and j['junction_status']=='ok' and depth is not None and depth>=5),eligible_depth10=bool(j and m['tissue_status'].strip().lower() in {tissue.lower(), 'lumbar' if tissue == 'Lumbar_Spinal_Cord' else tissue.lower()} and j['junction_status']=='ok' and depth is not None and depth>=10),status=status))
 selected=[r for r in rows if r['status']=='eligible']; vals=[r['fraction'] for r in selected]
 if len(vals)<3: raise SystemExit('Too few eligible donors')
 mean=statistics.mean(vals); sd=statistics.stdev(vals)
