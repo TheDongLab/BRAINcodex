@@ -66,6 +66,9 @@ if(length(covariates_file_name)>0) {
 # Filter out SNPs that do not have at least 3 minor allele carriers (genotype > 0)
 # in BOTH the control and the ALS case group.
 # ==============================================================================
+interaction_variable <- Sys.getenv("INTERACTION_VARIABLE", "is_als")
+if (!interaction_variable %in% c("is_als", "STMN2_z")) stop("Unsupported INTERACTION_VARIABLE")
+if (interaction_variable == "is_als") {
 message("## Evaluating minor allele carrier distributions across case/control splits...")
 
 full_cov_matrix <- as.matrix(cvrt)
@@ -112,6 +115,29 @@ snps$RowReorder(which(keep_snps_vector))
 message(paste("## Filter Complete: Dropped", sum(!keep_snps_vector), "volatile SNPs."))
 message(paste("## Retained", sum(keep_snps_vector), "statistically stable SNPs for interaction engines."))
 
+
+
+} else {
+    full_cov_matrix <- as.matrix(cvrt)
+    cov_names <- rownames(full_cov_matrix)
+    if (sum(cov_names == "is_als") != 1L) stop("Expected one is_als row")
+    adjust <- Sys.getenv("STMN2_ADJUST_DIAGNOSIS", "1")
+    if (!adjust %in% c("0", "1")) stop("STMN2_ADJUST_DIAGNOSIS must be 0 or 1")
+    if (adjust == "0") full_cov_matrix <- full_cov_matrix[cov_names != "is_als", , drop=FALSE]
+    cov_names <- rownames(full_cov_matrix)
+    interaction_idx <- which(cov_names == "STMN2_z")
+    if (length(interaction_idx) != 1L) stop("Expected one STMN2_z row")
+    z <- as.numeric(full_cov_matrix[interaction_idx, ])
+    if (any(!is.finite(z)) || !is.finite(sd(z)) || sd(z) == 0) stop("Invalid STMN2_z")
+    # Drop invariant phenotypes; no zero substitution or diagnosis-stratified filter.
+    keep <- unlist(lapply(seq_len(length(gene)), function(sl) {
+        m <- gene[[sl]]
+        apply(m, 1, function(v) { v <- v[is.finite(v)]; length(v) >= 3 && var(v) > 0 })
+    }), use.names=FALSE)
+    if (!any(keep)) stop("No variable phenotypes remain")
+    gene$RowReorder(which(keep))
+    message("STMN2: retained ", sum(keep), " variable phenotypes")
+}
 
 # ==============================================================================
 # INTERACTION SEPARATION STEP
