@@ -79,9 +79,12 @@ if (!circ_mode) {
 }
 if (circ_mode) {
     if (nrow(pairs) == 0) { message("No significant circRNA pairs to plot"); quit(status=0) }
-    annotation <- fread(file.path(dirname(expr_file), "circ_annotation.tsv"))
-    pairs <- merge(pairs, annotation, by="geneid", all.x=TRUE, sort=FALSE)
-    pairs[, gene_symbol := ifelse(is.na(host_gene) | host_gene == "", geneid, paste0(host_gene, " | ", geneid))]
+    annotation_path <- file.path(dirname(expr_file), "circ_annotation.tsv")
+    if (file.exists(annotation_path)) {
+        annotation <- fread(annotation_path)
+        pairs <- merge(pairs, annotation, by="geneid", all.x=TRUE, sort=FALSE)
+        pairs[, gene_symbol := ifelse(is.na(host_gene) | host_gene == "", geneid, paste0(host_gene, " | ", geneid))]
+    } else { pairs[, gene_symbol := geneid] }
 }
 phenotype_label <- if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Expression (Z-score)"
 
@@ -196,6 +199,8 @@ if (interaction_variable == "STMN2_z") {
     n_plot <- n_plot+1L
   }
   dev.off(); message("STMN2 interaction plots: ",n_plot)
+
+  if (circ_mode) { message("CircRNA mode: continuous STMN2 plots completed; gene TPM companion omitted."); quit(save="no", status=0) }
 
   # Use the actual covariate-adjusted interaction results, not a new binary-group test.
   result_file <- Sys.getenv("STMN2_RESULTS_FILE", file.path(dirname(expr_file), "interaction_results_filtered", paste0(tissue, "_eQTL.full_annotated.txt")))
