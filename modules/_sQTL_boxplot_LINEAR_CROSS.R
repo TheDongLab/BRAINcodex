@@ -23,6 +23,42 @@ snp_loc   <- args[5]
 out_dir   <- args[6]
 tissue    <- args[7]
 
+# STMN2 interaction: continuous-score scatter plots with descriptive genotype fits.
+if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
+  pairs <- fread(GSfile, header=TRUE)
+  if (ncol(pairs)<2) stop("Pairs file must contain phenotype and SNP columns")
+  setnames(pairs, names(pairs)[1:2], c("phenotype_id", "snpid"))
+  geno <- fread(snp_file); pheno <- fread(psi_file); covar <- fread(cov_file)
+  setnames(geno,1,"snpid"); setnames(pheno,1,"phenotype_id"); setnames(covar,1,"id")
+  ids <- names(pheno)[-1]
+  if (anyDuplicated(ids) || !identical(ids,names(geno)[-1]) || !identical(ids,names(covar)[-1])) stop("Sample IDs/order mismatch")
+  zrow <- covar[id=="STMN2_z"]; diagrow <- covar[id=="is_als"]
+  if (nrow(zrow)!=1 || nrow(diagrow)!=1) stop("Expected one STMN2_z and is_als row")
+  z <- as.numeric(unlist(zrow[,-1,with=FALSE],use.names=FALSE)); dx <- as.numeric(unlist(diagrow[,-1,with=FALSE],use.names=FALSE))
+  if (any(!is.finite(z)) || sd(z)==0 || any(!dx %in% c(0,1))) stop("Invalid covariates")
+  setindexv(geno,"snpid"); setindexv(pheno,"phenotype_id")
+  target <- file.path(out_dir,paste0(tissue,"_STMN2_interaction_plots.pdf"))
+  pdf(target,width=8,height=6); made <- 0L
+  for (i in seq_len(nrow(pairs))) {
+    event <- as.character(pairs$phenotype_id[i]); snp <- as.character(pairs$snpid[i])
+    pr <- pheno[list(event),on="phenotype_id",nomatch=NULL]; gr <- geno[list(snp),on="snpid",nomatch=NULL]
+    if (nrow(pr)!=1 || nrow(gr)!=1) next
+    y <- as.numeric(unlist(pr[,-1,with=FALSE],use.names=FALSE)); g <- as.numeric(unlist(gr[,-1,with=FALSE],use.names=FALSE))
+    good <- is.finite(y) & is.finite(g) & is.finite(z) & g %in% c(0,1,2)
+    if (sum(good)<5 || length(unique(z[good]))<2) next
+    cols <- c("#1b6ca8","#dd7a21","#8b4ca5"); groups <- g[good]; x <- z[good]; yy <- y[good]
+    par(mar=c(5,4,4,12),xpd=FALSE)
+    plot(x,yy,type="n",xlab="STMN2 cryptic fraction (cohort z-score)",ylab="Splicing junction PSI",main=paste(event,"|",snp),sub="Descriptive, unadjusted fits; genotype is counted-allele dosage")
+    points(x,yy,col=cols[groups+1],pch=ifelse(dx[good]==1,16,1),cex=.7)
+    for (k in 0:2) { use <- groups==k; if (sum(use)>=3 && length(unique(x[use]))>=2) abline(lm(yy[use]~x[use]),col=cols[k+1],lwd=2) }
+    legend("topright",inset=c(-.32,0),xpd=NA,legend=paste0("Dosage ",0:2," (n=",tabulate(groups+1,3),")"),col=cols,pch=16,bty="n",cex=.8)
+    legend("topright",inset=c(-.32,.25),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.8)
+    made <- made+1L
+  }
+  dev.off(); message("STMN2 interaction plots: ",made,"; ",target)
+  quit(save="no",status=0)
+}
+
 # TargetALS remains the default for legacy runs.
 experiment <- Sys.getenv("EXPERIMENT", "target_ALS")
 if (!experiment %in% c("target_ALS", "answer_ALS")) {
