@@ -138,7 +138,7 @@ message(paste("## Retained", sum(keep_snps_vector), "statistically stable SNPs f
 
 
 # STMN2-only expression eligibility filter; applied before testing and FDR.
-if (interaction_variable == "STMN2_z") {
+if (interaction_variable == "STMN2_z" && !circ_mode) {
     eligibility_file <- Sys.getenv("STMN2_GENE_AUDIT", "")
     if (!nzchar(eligibility_file) || !file.exists(eligibility_file)) stop("STMN2_GENE_AUDIT is required")
     eligibility <- read.delim(eligibility_file, stringsAsFactors=FALSE, check.names=FALSE)
