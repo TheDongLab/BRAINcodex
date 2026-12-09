@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=run_sQTL
-#SBATCH --output=/home/zw529/donglab/data/answer_ALS/QTL/run_sQTL_%j.out
-#SBATCH --error=/home/zw529/donglab/data/answer_ALS/QTL/run_sQTL_%j.err
+#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/run_sQTL_%j.out
+#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/run_sQTL_%j.err
 #SBATCH --partition=week
 #SBATCH --time=6-23:00:00
 #SBATCH --cpus-per-task=4
@@ -52,9 +52,20 @@ PIPELINE="${QTL_PIPELINE:-/home/zw529/donglab/pipelines/scripts/QTL}"
 PLINK="$BASE/QTL/plink"
 
 INDIR="$BASE/$TISSUE_DIR/sQTL"
+INTERACTION_VARIABLE="${INTERACTION_VARIABLE:-is_als}"
+export INTERACTION_VARIABLE
+if [[ "$INTERACTION_VARIABLE" == STMN2_z ]]; then
+    [[ "$RUN_TYPE" == interaction && "$EXPERIMENT" == target_ALS ]] || { echo "ERROR: STMN2 requires Target ALS interaction mode" >&2; exit 1; }
+    INDIR="$INDIR/STMN2_CE_results"
+elif [[ "$INTERACTION_VARIABLE" != is_als ]]; then echo "ERROR: Unsupported interaction variable" >&2; exit 1; fi
 COV_FILE="$INDIR/covariates_${TISSUE_DIR}_encoded.txt"
 
-if [ "$RUN_TYPE" == "interaction" ]; then
+if [[ "$INTERACTION_VARIABLE" == STMN2_z ]]; then
+    STMN2_ADJUST_DIAGNOSIS="${STMN2_ADJUST_DIAGNOSIS:-1}"
+    [[ "$STMN2_ADJUST_DIAGNOSIS" == 0 || "$STMN2_ADJUST_DIAGNOSIS" == 1 ]] || { echo "ERROR: STMN2_ADJUST_DIAGNOSIS must be 0 or 1" >&2; exit 1; }
+    export STMN2_ADJUST_DIAGNOSIS
+    if [[ "$STMN2_ADJUST_DIAGNOSIS" == 1 ]]; then OUTDIR="$INDIR/interaction_results_filtered"; else OUTDIR="$INDIR/interaction_results_filtered_no_diagnosis"; fi
+elif [ "$RUN_TYPE" == "interaction" ]; then
     OUTDIR="$INDIR/interaction_results"
 else
     OUTDIR="$INDIR/results"
@@ -166,6 +177,26 @@ if [ "$RUN_TYPE" == "interaction" ]; then
 else
     Rscript "$PIPELINE/_sQTL.R" \
         "$SNP_FILE" "$SPLICING_FILE" "$COV_FILE" "$OUTPUT_PREFIX" "$SPLICING_LOC" "$SNP_LOC"
+fi
+
+# Strict FDR output for STMN2 interactions; keep raw Matrix eQTL FDR.
+if [[ "$INTERACTION_VARIABLE" == STMN2_z ]]; then
+    Rscript - "$CIS_FILE" "$OUTPUT_PREFIX" "$FDR_THRESH" <<'RSTMN2'
+suppressPackageStartupMessages(library(data.table))
+a <- commandArgs(TRUE); x <- fread(a[1]); prefix <- a[2]; threshold <- as.numeric(a[3])
+if ("SNP" %in% names(x)) setnames(x,"SNP","snpid")
+if ("gene" %in% names(x)) setnames(x,"gene","geneid")
+if (!all(c("geneid","snpid","p-value","FDR") %in% names(x))) stop("Unexpected cis output columns")
+y <- x[is.finite(FDR) & FDR < threshold][order(`p-value`)]
+fwrite(x,paste0(prefix,".full_annotated.txt"),sep="\t")
+fwrite(y,paste0(prefix,".FDR",threshold,".txt"),sep="\t")
+fwrite(y[!duplicated(geneid)],paste0(prefix,".lead_snps.txt"),sep="\t")
+fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
+message("STMN2 FDR-significant pairs: ",nrow(y))
+RSTMN2
+    Rscript "$PIPELINE/_sQTL_boxplot_LINEAR_CROSS.R" "${OUTPUT_PREFIX}.top_for_boxplot.txt" "$SNP_FILE" "$SPLICING_FILE" "$COV_FILE" "$SNP_LOC" "$OUTDIR" "$TISSUE_DIR"
+    echo "STMN2 sQTL complete: $OUTDIR"
+    exit 0
 fi
 
 # ── Step 2: Post-processing ───────────────────────────────────────────
