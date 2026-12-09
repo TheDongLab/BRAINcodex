@@ -77,9 +77,9 @@ INTERACTION_VARIABLE="${INTERACTION_VARIABLE:-is_als}"
 export INTERACTION_VARIABLE
 if [[ "$INTERACTION_VARIABLE" != is_als && "$INTERACTION_VARIABLE" != STMN2_z ]]; then echo "ERROR: Unsupported INTERACTION_VARIABLE" >&2; exit 1; fi
 if [[ "$INTERACTION_VARIABLE" == STMN2_z ]]; then
-    if [[ "$RUN_TYPE" != interaction || "$MODE" != gene || -n "$SUB_DIR" ]]; then echo "ERROR: STMN2_z requires gene interaction mode and no subdirectory argument" >&2; exit 1; fi
+    if [[ "$RUN_TYPE" != interaction || -n "$SUB_DIR" ]]; then echo "ERROR: STMN2_z requires interaction mode and no subdirectory argument" >&2; exit 1; fi
     if [[ "$EXPERIMENT" != target_ALS ]]; then echo "ERROR: STMN2 mode currently supports Target ALS only" >&2; exit 1; fi
-    INDIR="$BASE/$TISSUE_DIR/eQTL/STMN2_CE_results"
+    INDIR="$BASE/$TISSUE_DIR/$ANALYSIS/STMN2_CE_results"
 fi
 
 # Separate output directory based on run type to prevent overwrites
@@ -92,8 +92,10 @@ if [ "$INTERACTION_VARIABLE" == "STMN2_z" ]; then
     else
         OUTDIR="$INDIR/interaction_results_filtered_no_diagnosis"
     fi
-    export STMN2_GENE_AUDIT="$INDIR/gene_expression_eligibility.tsv"
-    if [ ! -s "$STMN2_GENE_AUDIT" ]; then echo "ERROR: Missing gene audit: $STMN2_GENE_AUDIT" >&2; exit 1; fi
+    if [[ "$MODE" == gene ]]; then
+        export STMN2_GENE_AUDIT="$INDIR/gene_expression_eligibility.tsv"
+        if [ ! -s "$STMN2_GENE_AUDIT" ]; then echo "ERROR: Missing gene audit: $STMN2_GENE_AUDIT" >&2; exit 1; fi
+    fi
 elif [ "$RUN_TYPE" == "interaction" ]; then
     OUTDIR="$INDIR/interaction_results"
 else
