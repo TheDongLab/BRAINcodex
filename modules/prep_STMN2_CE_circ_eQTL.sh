@@ -17,6 +17,9 @@ export EXPERIMENT="${EXPERIMENT:-target_ALS}"
 [[ "$EXPERIMENT" == target_ALS ]] || { echo "Target ALS only" >&2; exit 1; }
 export BASE="${BASE:-$HOME/donglab/data/$EXPERIMENT}"
 export QTL_TYPE="circ_eQTL"
+module purge
+unset PYTHONPATH PYTHONHOME
+export PYTHONNOUSERSITE=1
 module load Python/3.12.3-GCCcore-13.3.0
 module load Python-bundle-PyPI/2024.06-GCCcore-13.3.0
 python3 - <<'PY'
