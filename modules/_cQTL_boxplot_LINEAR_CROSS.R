@@ -22,46 +22,69 @@ snp_loc   <- args[5]
 out_dir   <- args[6]
 tissue    <- args[7]
 
-# STMN2 interaction: continuous-score scatter plots with descriptive genotype fits.
+# STMN2 mode: continuous and genotype-category companion plots.
 if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
   pairs <- fread(GSfile, header=TRUE)
-  if (ncol(pairs)<2) stop("Pairs file must contain phenotype and SNP columns")
-  setnames(pairs, names(pairs)[1:2], c("phenotype_id", "snpid"))
-  geno <- fread(snp_file); pheno <- fread(expr_file); covar <- fread(cov_file)
+  if (ncol(pairs)<2) stop("Pairs file must have phenotype and SNP columns")
+  setnames(pairs, names(pairs)[1:2], c("phenotype_id","snpid"))
+  geno <- fread(snp_file); pheno <- fread(expr_file); covar <- fread(cov_file); loc <- fread(snp_loc)
   setnames(geno,1,"snpid"); setnames(pheno,1,"phenotype_id"); setnames(covar,1,"id")
   ids <- names(pheno)[-1]
   if (anyDuplicated(ids) || !identical(ids,names(geno)[-1]) || !identical(ids,names(covar)[-1])) stop("Sample IDs/order mismatch")
-  zrow <- covar[id=="STMN2_z"]; diagrow <- covar[id=="is_als"]
-  if (nrow(zrow)!=1 || nrow(diagrow)!=1) stop("Expected one STMN2_z and is_als row")
-  z <- as.numeric(unlist(zrow[,-1,with=FALSE],use.names=FALSE)); dx <- as.numeric(unlist(diagrow[,-1,with=FALSE],use.names=FALSE))
-  if (any(!is.finite(z)) || sd(z)==0 || any(!dx %in% c(0,1))) stop("Invalid covariates")
-  setindexv(geno,"snpid"); setindexv(pheno,"phenotype_id")
-  target <- file.path(out_dir,paste0(tissue,"_STMN2_interaction_plots.pdf"))
-  pdf(target,width=8,height=6); made <- 0L
-  for (i in seq_len(nrow(pairs))) {
-    event <- as.character(pairs$phenotype_id[i]); snp <- as.character(pairs$snpid[i])
-    pr <- pheno[list(event),on="phenotype_id",nomatch=NULL]; gr <- geno[list(snp),on="snpid",nomatch=NULL]
-    if (nrow(pr)!=1 || nrow(gr)!=1) next
-    y <- as.numeric(unlist(pr[,-1,with=FALSE],use.names=FALSE)); g <- as.numeric(unlist(gr[,-1,with=FALSE],use.names=FALSE))
-    good <- is.finite(y) & is.finite(g) & is.finite(z) & g %in% c(0,1,2)
-    if (sum(good)<5 || length(unique(z[good]))<2) next
-    cols <- c("#1b6ca8","#dd7a21","#8b4ca5"); groups <- g[good]; x <- z[good]; yy <- y[good]
-    par(mar=c(5,4,4,12),xpd=FALSE)
-    plot(x,yy,type="n",xlab="STMN2 cryptic fraction (cohort z-score)",ylab="Circularization fraction",main=paste(event,"|",snp),sub="Descriptive, unadjusted fits; genotype is counted-allele dosage")
-    points(x,yy,col=cols[groups+1],pch=ifelse(dx[good]==1,16,1),cex=.7)
-    for (k in 0:2) { use <- groups==k; if (sum(use)>=3 && length(unique(x[use]))>=2) abline(lm(yy[use]~x[use]),col=cols[k+1],lwd=2) }
-    legend("topright",inset=c(-.32,0),xpd=NA,legend=paste0("Dosage ",0:2," (n=",tabulate(groups+1,3),")"),col=cols,pch=16,bty="n",cex=.8)
-    legend("topright",inset=c(-.32,.25),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.8)
-    made <- made+1L
+  zr <- covar[id=="STMN2_z"]; dr <- covar[id=="is_als"]
+  if (nrow(zr)!=1 || nrow(dr)!=1) stop("Expected one STMN2_z and is_als row")
+  z <- as.numeric(unlist(zr[,-1,with=FALSE],use.names=FALSE)); dx <- as.numeric(unlist(dr[,-1,with=FALSE],use.names=FALSE))
+  if (any(!is.finite(z)) || sd(z)==0 || anyNA(dx) || any(!dx %in% c(0,1))) stop("Invalid covariates")
+  scores <- fread(file.path(dirname(expr_file),"stmn2_scores.tsv"))
+  if (anyDuplicated(scores$donor) || !setequal(scores$donor,ids)) stop("STMN2 score sample mismatch")
+  scores <- scores[match(ids,donor)]; reads <- as.numeric(scores$cryptic_reads)
+  if(any(!is.finite(reads)) || any(reads<0)) stop("Invalid cryptic counts")
+  raw <- Sys.getenv("EQTL_RAW_FILE",file.path(path.expand("~/donglab/data"),Sys.getenv("EXPERIMENT","target_ALS"),"QTL/plink/joint_all_chrs_matrixEQTL.raw"))
+  raw_cols <- scan(raw,what=character(),nlines=1,quiet=TRUE)
+  raw_cols <- raw_cols[grepl("^[^:]+:[0-9]+:[ACGT]+:[ACGT]+_[ACGT]+$",raw_cols)]
+  alleles <- data.table(raw_col=raw_cols)
+  alleles[,c("variant","counted"):=tstrsplit(raw_col,"_",fixed=TRUE)]
+  alleles[,c("chr","pos","ref","alt"):=tstrsplit(variant,":",fixed=TRUE)]
+  alleles[,chr:=sub("^chr","",chr)]
+  loc[,`:=`(chr_key=sub("^chr","",as.character(chr)),pos_key=as.character(pos))]
+  alleles <- merge(loc[,.(snpid,chr_key,pos_key)],alleles[,.(chr_key=chr,pos_key=pos,ref,alt,counted)],by=c("chr_key","pos_key"),all.x=TRUE)
+  setindexv(geno,"snpid"); setindexv(pheno,"phenotype_id"); setindexv(alleles,"snpid")
+  for (style in c("interaction","genotype_category")) {
+    file <- file.path(out_dir,paste0(tissue,"_STMN2_",style,"_plots.pdf")); pdf(file,width=9,height=7); made <- 0L
+    for (i in seq_len(nrow(pairs))) {
+      event <- as.character(pairs$phenotype_id[i]); snp <- as.character(pairs$snpid[i])
+      pr <- pheno[list(event),on="phenotype_id",nomatch=NULL]; gr <- geno[list(snp),on="snpid",nomatch=NULL]; a <- alleles[list(snp),on="snpid",nomatch=NULL]
+      if (nrow(pr)!=1 || nrow(gr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1],a$alt[1]))) { message("Skipping ",event," / ",snp,": missing or ambiguous allele mapping"); next }
+      y <- as.numeric(unlist(pr[,-1,with=FALSE],use.names=FALSE)); g <- as.numeric(unlist(gr[,-1,with=FALSE],use.names=FALSE)); if (a$counted[1]==a$ref[1]) g <- 2-g
+      ok <- is.finite(y)&is.finite(g)&is.finite(z)&g %in% c(0,1,2); if(sum(ok)<5) next
+      yy<-y[ok]; gg<-g[ok]; zz<-z[ok]; status<-dx[ok]; rg<-ifelse(reads[ok]>=2,2L,1L)
+      if (style=="interaction") {
+        cols<-c("#1b6ca8","#dd7a21","#8b4ca5"); par(mar=c(5,4,4,12),xpd=FALSE)
+        plot(zz,yy,type="n",xlab="STMN2 cryptic fraction (cohort z-score)",ylab="Circularization fraction",main=paste(event,"|",snp),sub="Descriptive, unadjusted fits")
+        points(zz,yy,col=cols[gg+1],pch=ifelse(status==1,16,1),cex=.7)
+        for(k in 0:2) { use<-gg==k; if(sum(use)>=3 && length(unique(zz[use]))>=2) abline(lm(yy[use]~zz[use]),col=cols[k+1],lwd=2) }
+        names3<-c(paste0("Ref/Ref ",a$ref[1],"/",a$ref[1]),paste0("Het ",a$ref[1],"/",a$alt[1]),paste0("Hom Alt ",a$alt[1],"/",a$alt[1]))
+        legend("topright",inset=c(-.34,0),xpd=NA,legend=paste0(names3," (n=",tabulate(gg+1,3),")"),col=cols,pch=16,bty="n",cex=.7)
+        legend("topright",inset=c(-.34,.25),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.8)
+      } else {
+        cols<-c("#1b6ca8","#d66a15"); par(mar=c(9,4.5,4,11),xpd=FALSE)
+        plot(NA,xlim=c(.65,3.35),ylim=range(yy),xaxt="n",xlab="",ylab="Circularization fraction",main=paste(event,"|",snp))
+        axis(1,at=1:3,labels=FALSE); cnt<-table(factor(gg,levels=0:2),factor(rg,levels=1:2))
+        mtext(c("Ref/Ref","Het","Hom Alt"),side=1,at=1:3,line=1.1,cex=.8)
+        mtext(c(paste0(a$ref[1],"/",a$ref[1]),paste0(a$ref[1],"/",a$alt[1]),paste0(a$alt[1],"/",a$alt[1])),side=1,at=1:3,line=2,cex=.8)
+        mtext(paste0("<2: ",cnt[,1]," | ≥2: ",cnt[,2]),side=1,at=1:3,line=2.9,cex=.8); mtext("Genotype",side=1,line=4.5)
+        for(j in 0:2) for(k in 1:2) { v<-yy[gg==j & rg==k]; if(!length(v)) next; b<-boxplot.stats(v)$stats; xp<-j+1+ifelse(k==1,-.12,.12); rect(xp-.10,b[2],xp+.10,b[4],col=adjustcolor(cols[k],alpha.f=.16),border=cols[k]); segments(xp-.10,b[3],xp+.10,b[3],col=cols[k]); segments(xp,b[1],xp,b[2],col=cols[k]); segments(xp,b[4],xp,b[5],col=cols[k]) }
+        set.seed(i); points(gg+1+ifelse(rg==1,-.12,.12)+runif(length(yy),-.09,.09),yy,col=cols[rg],pch=ifelse(status==1,16,1),cex=.7)
+        for(k in 1:2) { means<-vapply(0:2,function(j) { v<-yy[gg==j & rg==k]; if(length(v)) mean(v) else NA_real_ },numeric(1)); positions<-1:3+ifelse(k==1,-.12,.12); for(j in 1:2) if(is.finite(means[j]) && is.finite(means[j+1])) segments(positions[j],means[j],positions[j+1],means[j+1],col=cols[k],lwd=2); points(positions,means,col=cols[k],pch=18) }
+        legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=cols,pch=16,lty=1,bty="n",cex=.75)
+        legend("topright",inset=c(-.34,.2),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
+        mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.5)
+      }
+      made<-made+1L
+    }
+    dev.off(); message(style," plots: ",made,"; ",file)
   }
-  dev.off(); message("STMN2 interaction plots: ",made,"; ",target)
   quit(save="no",status=0)
-}
-
-# TargetALS remains the default for legacy runs.
-experiment <- Sys.getenv("EXPERIMENT", "target_ALS")
-if (!experiment %in% c("target_ALS", "answer_ALS")) {
-  stop("EXPERIMENT must be target_ALS or answer_ALS.")
 }
 
 RAW_FILE <- file.path(
