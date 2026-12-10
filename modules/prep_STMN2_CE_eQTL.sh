@@ -100,7 +100,17 @@ def tissue_key(x):
  if 'cervical' in x: return 'Cervical_Spinal_Cord'
  if 'lumbar' in x or 'lumbosacral' in x: return 'Lumbar_Spinal_Cord'
  if 'motor' in x or 'ba4' in x: return 'Motor_Cortex'
+ if 'thoracic' in x: return 'Thoracic_Spinal_Cord'
+ if 'occipital' in x: return 'Cortex_Occipital'
+ if 'temporal' in x: return 'Cortex_Temporal'
+ if 'sensory' in x: return 'Cortex_Sensory'
+ if 'cortex' in x: return 'Cortex_'+re.sub(r'[^a-z0-9]+','_',x).strip('_')
+ if 'spinal' in x and 'cord' in x: return 'Spinal_Cord_'+re.sub(r'[^a-z0-9]+','_',x).strip('_')
  return ''
+def in_requested_group(region, requested):
+ if requested == 'Cortex': return 'Cortex' in region
+ if requested == 'Spinal_Cord': return 'Spinal_Cord' in region
+ return region == requested
 metadata_by_donor={}
 with metadata.open(newline='') as f:
  reader=csv.DictReader(f)
@@ -137,12 +147,12 @@ for pi,donor in enumerate(ph[1:]):
    if match: candidates.setdefault((sample,tk),{'original_tissues':set(),'source_columns':set()}); candidates[(sample,tk)]['original_tissues'].add(original); candidates[(sample,tk)]['source_columns'].add(col)
  if len(candidates)==1:
   (sample,tk),info=next(iter(candidates.items()))
-  status='unique_match'; tissue_status=tissue if tk==tissue else 'non_matching_tissue'
+  status='unique_match'; tissue_status=tissue if in_requested_group(tk,tissue) else 'non_matching_tissue'
   original=' | '.join(sorted(info['original_tissues'])); cols=' | '.join(sorted(info['source_columns']))
  else:
   sample=''; tissue_status='unresolved'; status='no_match' if not candidates else 'multiple_matches'
   original=''; cols=' | '.join(sorted(c[0]+' ['+c[1]+']' for c in candidates))
- rows.append(dict(donor=donor,sample=sample,status=status,tissue_status=tissue_status,original_tissue=original,source_columns=cols,matching_samples=len(candidates),genes_compared=len(common)))
+ rows.append(dict(donor=donor,sample=sample,status=status,tissue_status=tissue_status,region=tk if len(candidates)==1 else '',original_tissue=original,source_columns=cols,matching_samples=len(candidates),genes_compared=len(common)))
 out.mkdir(parents=True,exist_ok=True)
 audit=out/'donor_sample_mapping_audit.tsv'
 with tempfile.NamedTemporaryFile('w',dir=out,delete=False,newline='') as f:
@@ -154,7 +164,7 @@ PYMAP
 export SAMPLE_AUDIT="$OUTDIR/donor_sample_mapping_audit.tsv"
 
 python3 - <<'PY'
-import csv, math, os, statistics, tempfile
+import csv, math, os, statistics, tempfile, re
 from pathlib import Path
 
 base=Path(os.environ['INPUT_DIR']); out=Path(os.environ['OUTDIR']); tissue=os.environ['TISSUE']; cutoff=int(os.environ['MIN_JUNCTION_READS'])
@@ -175,7 +185,24 @@ for r in audit:
  bydonor[d]=r
 junctions={}
 mapped_samples={norm(r['sample']) for r in bydonor.values()}
+sample_regions={norm(r['sample']):r.get('region','') for r in bydonor.values()}
+if len(sample_regions)!=len(bydonor): raise SystemExit('Sample mapped to multiple donors')
 duplicate_agreements=0
+
+def region_key(x):
+ x=re.sub(r'[^a-z0-9]+',' ',str(x).lower()).strip()
+ if 'cerebell' in x: return 'Cerebellum'
+ if 'frontal' in x: return 'Frontal_Cortex'
+ if 'cervical' in x: return 'Cervical_Spinal_Cord'
+ if 'lumbar' in x or 'lumbosacral' in x: return 'Lumbar_Spinal_Cord'
+ if 'motor' in x or 'ba4' in x: return 'Motor_Cortex'
+ if 'thoracic' in x: return 'Thoracic_Spinal_Cord'
+ if 'occipital' in x: return 'Cortex_Occipital'
+ if 'temporal' in x: return 'Cortex_Temporal'
+ if 'sensory' in x: return 'Cortex_Sensory'
+ if 'cortex' in x: return 'Cortex_'+re.sub(r'[^a-z0-9]+','_',x).strip('_')
+ if 'spinal' in x and 'cord' in x: return 'Spinal_Cord_'+re.sub(r'[^a-z0-9]+','_',x).strip('_')
+ return ''
 
 def stmn2_measurements(row):
  from decimal import Decimal, InvalidOperation
@@ -197,9 +224,12 @@ def stmn2_measurements(row):
  return (status, *values)
 
 for r in read_tsv(Path(os.environ['JUNCTION_TABLE'])):
- if r['dataset']!=os.environ['EXPERIMENT'] or r['tissue']!=tissue: continue
+ if r['dataset']!=os.environ['EXPERIMENT']: continue
  k=norm(r['sample'])
  if k not in mapped_samples: continue
+ if tissue in ('Cortex','Spinal_Cord'):
+  if not sample_regions.get(k) or region_key(r['tissue'])!=sample_regions[k]: continue
+ elif r['tissue']!=tissue: continue
  if k in junctions:
   if stmn2_measurements(junctions[k]) != stmn2_measurements(r):
    raise SystemExit(f'Conflicting STMN2 junction records for sample: {k}')
@@ -228,7 +258,7 @@ for d in donors:
   except (KeyError,ValueError): raise SystemExit(f'Invalid junction counts for {d}')
   if min(c,n,depth)<0 or c+n!=depth: raise SystemExit(f'Inconsistent junction counts for {d}')
   if depth<cutoff: status='below_minimum_depth'
- rows.append(dict(donor=d,sample=m['sample'],tissue_status=m['tissue_status'],junction_status=j['junction_status'] if j else '',cryptic_reads=c,canonical_reads=n,depth=depth,fraction=c/depth if depth else None,eligible_depth5=bool(j and m['tissue_status'].strip().lower() in {tissue.lower(), 'lumbar' if tissue == 'Lumbar_Spinal_Cord' else tissue.lower()} and j['junction_status']=='ok' and depth is not None and depth>=5),eligible_depth10=bool(j and m['tissue_status'].strip().lower() in {tissue.lower(), 'lumbar' if tissue == 'Lumbar_Spinal_Cord' else tissue.lower()} and j['junction_status']=='ok' and depth is not None and depth>=10),status=status))
+ rows.append(dict(donor=d,sample=m['sample'],region=m.get('region',''),tissue_status=m['tissue_status'],junction_status=j['junction_status'] if j else '',cryptic_reads=c,canonical_reads=n,depth=depth,fraction=c/depth if depth else None,eligible_depth5=bool(j and m['tissue_status'].strip().lower() in {tissue.lower(), 'lumbar' if tissue == 'Lumbar_Spinal_Cord' else tissue.lower()} and j['junction_status']=='ok' and depth is not None and depth>=5),eligible_depth10=bool(j and m['tissue_status'].strip().lower() in {tissue.lower(), 'lumbar' if tissue == 'Lumbar_Spinal_Cord' else tissue.lower()} and j['junction_status']=='ok' and depth is not None and depth>=10),status=status))
 selected=[r for r in rows if r['status']=='eligible']; vals=[r['fraction'] for r in selected]
 if len(vals)<3: raise SystemExit('Too few eligible donors')
 mean=statistics.mean(vals); sd=statistics.stdev(vals)
@@ -241,7 +271,7 @@ def write_table(name,fields,data):
  with (staging/name).open('w',newline='') as f:
   w=csv.DictWriter(f,fieldnames=fields,delimiter='\t',extrasaction='ignore');w.writeheader();w.writerows(data)
 write_table('sample_audit.tsv',list(rows[0]),rows)
-write_table('stmn2_scores.tsv',['donor','sample','cryptic_reads','canonical_reads','depth','fraction','STMN2_z'],selected)
+write_table('stmn2_scores.tsv',['donor','sample','region','cryptic_reads','canonical_reads','depth','fraction','STMN2_z'],selected)
 summary=[]
 for threshold in [5,10]:
  eligible=[r for r in rows if r[f'eligible_depth{threshold}']]
@@ -260,6 +290,14 @@ for name,src in paths.items():
    outf.write('\t'.join([fields[0]]+[fields[i] for i in indexes])+'\n')
   if name=='covariates':
    if covnames.count('is_als')!=1 or 'STMN2_z' in covnames: raise SystemExit('Expected exactly one is_als row and no existing STMN2_z row')
+   if tissue in ('Cortex','Spinal_Cord'):
+    regions=sorted(set(r['region'] for r in selected))
+    if '' in regions: raise SystemExit('Missing region for selected sample')
+    print(f'Region reference: {regions[0]}; counts: '+str({x:sum(r['region']==x for r in selected) for x in regions}))
+    for region in regions[1:]:
+     name_region='region_'+re.sub(r'[^A-Za-z0-9_]+','_',region)
+     if name_region in covnames: raise SystemExit(f'Region covariate already exists: {name_region}')
+     outf.write(name_region+'\t'+'\t'.join('1' if r['region']==region else '0' for r in selected)+'\n')
    outf.write('STMN2_z\t'+'\t'.join(format(r['STMN2_z'],'.17g') for r in selected)+'\n')
 for name in ['gene_location.txt','snp_location.txt']:
  (staging/name).symlink_to((base/name).resolve())
