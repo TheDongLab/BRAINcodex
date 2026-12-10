@@ -174,11 +174,40 @@ for r in audit:
  if not d or not sample or d in bydonor: raise SystemExit(f'Invalid or duplicate donor in sample audit: {d}')
  bydonor[d]=r
 junctions={}
+mapped_samples={norm(r['sample']) for r in bydonor.values()}
+duplicate_agreements=0
+
+def stmn2_measurements(row):
+ from decimal import Decimal, InvalidOperation
+ status=row.get('junction_status', '').strip()
+ fields=('stmn2_cryptic_reads', 'stmn2_canonical_reads', 'stmn2_junction_depth')
+ values=[]
+ for field in fields:
+  value=row.get(field, '').strip()
+  if not value:
+   values.append(None)
+  else:
+   try:
+    number=Decimal(value)
+   except InvalidOperation:
+    raise SystemExit(f'Invalid {field} for sample {row.get("sample")}: {value}')
+   if not number.is_finite():
+    raise SystemExit(f'Invalid {field} for sample {row.get("sample")}: {value}')
+   values.append(number)
+ return (status, *values)
+
 for r in read_tsv(Path(os.environ['JUNCTION_TABLE'])):
  if r['dataset']!=os.environ['EXPERIMENT'] or r['tissue']!=tissue: continue
  k=norm(r['sample'])
- if k in junctions: raise SystemExit(f'Duplicate junction sample ID: {k}')
+ if k not in mapped_samples: continue
+ if k in junctions:
+  if stmn2_measurements(junctions[k]) != stmn2_measurements(r):
+   raise SystemExit(f'Conflicting STMN2 junction records for sample: {k}')
+  duplicate_agreements+=1
+  continue
  junctions[k]=r
+
+print(f'Mapped samples with additional matching junction records: {duplicate_agreements}')
 headers={}
 for name,p in paths.items():
  with p.open() as f: headers[name]=f.readline().rstrip('\r\n').split('\t')
