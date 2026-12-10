@@ -239,7 +239,7 @@ if (interaction_variable == "STMN2_z") {
     rpm_cols <- vapply(sample_keys,find_column,character(1))
     if (anyDuplicated(rpm_cols)) stop("RPM sample columns are not unique")
     wanted_genes <- unique(as.character(pairs$geneid))
-    rpm <- fread(rpm_path,select=c(rpm_header[1],rpm_cols),check.names=FALSE)
+    rpm <- fread(rpm_path,select=unname(c(rpm_header[1],rpm_cols)),check.names=FALSE)
     setnames(rpm,1,"circ_id")
     rpm <- rpm[circ_id %in% wanted_genes]
     if (anyDuplicated(rpm$circ_id)) stop("Duplicate requested circRNA IDs in RPM matrix")
