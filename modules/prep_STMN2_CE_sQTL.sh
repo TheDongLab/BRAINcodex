@@ -49,8 +49,7 @@ lookup=scores.set_index('donor',verify_integrity=True); donors=[d for d in heade
 if len(donors)<3: raise SystemExit(f'Too few overlapping donors: {len(donors)}')
 if len({norm(lookup.loc[d,'sample']) for d in donors})!=len(donors): raise SystemExit('Duplicate RNA samples in selected STMN2 scores')
 if np.std(lookup.loc[donors,'STMN2_z'].to_numpy(float),ddof=1)==0: raise SystemExit('No STMN2 score variation')
-# Verify the phenotype's own RNA sample using recorded circ-eQTL provenance,
-# or compare the source phenotype matrix to the prepared matrix for sQTL/cQTL.
+# Verify the phenotype's own RNA sample using recorded circ-eQTL provenance, or compare the source phenotype matrix to the prepared matrix for sQTL/cQTL.
 audit=[]
 if q=='circ_eQTL':
  provenance=base/'selected_samples.tsv'
@@ -168,7 +167,11 @@ audit_handle.close()
 if eligibility_pass == 0: raise SystemExit('No phenotypes passed eligibility; existing prepared files were not replaced')
 print(f'Eligibility: {eligibility_pass} / {len(eligibility_seen)} phenotypes passed; audit: {out / "phenotype_eligibility.tsv"}')
 for name in (location,'snp_location.txt'):
- (staging/name).symlink_to((base/name).resolve())
+ # The sQTL runner rewrites its location file; keep that edit inside this prep.
+ if name == location:
+  shutil.copy2((base/name).resolve(),staging/name)
+  shutil.copy2((base/name).resolve(),staging/(name+'.bak'))
+ else: (staging/name).symlink_to((base/name).resolve())
 lookup.loc[donors].reset_index().to_csv(staging/'stmn2_scores.tsv',sep='\t',index=False)
 for name in ('depth_5_vs_10_audit.tsv','score_parameters.tsv'):
  src=score_dir/name
