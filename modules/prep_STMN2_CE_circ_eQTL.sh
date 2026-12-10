@@ -85,16 +85,88 @@ if any(r['status'] not in ('match','values_match') for r in audit): raise System
 # Stage aligned output files, preserving source donor order and existing result directories.
 staging=Path(tempfile.mkdtemp(prefix='.stmn2_prep_',dir=out.parent))
 indices=[headers['phenotype'].index(d) for d in donors]
+# Apply outcome eligibility to the final aligned donors before QTL testing.
+# Keep the existing fraction values and preserve missing PSI as missing.
+required_count = math.ceil(0.20 * len(donors))
+required_nonboundary = math.ceil(0.05 * len(donors))
+count_support = {}
+if q in ('cQTL', 'circ_eQTL'):
+ count_path = root / 'QTL' / 'circ_counts_matrix.txt'
+ if not count_path.is_file(): raise SystemExit(f'Missing back-splice count matrix: {count_path}')
+ wanted = set()
+ with files['phenotype'].open(newline='') as inp:
+  rd=csv.reader(inp,delimiter='\t'); next(rd)
+  for row in rd:
+   if not row or not row[0] or row[0] in wanted: raise SystemExit('Empty or duplicate phenotype ID')
+   wanted.add(row[0])
+ with count_path.open(newline='') as inp:
+  rd=csv.reader(inp,delimiter='\t'); ch=next(rd)
+  if not ch or ch[0]!='circ_id' or len(set(ch))!=len(ch): raise SystemExit('Invalid circ count header')
+  bykey={}
+  for i,col in enumerate(ch[1:],1): bykey.setdefault(norm(col),[]).append(i)
+  ci=[]
+  for d in donors:
+   key=norm(lookup.loc[d,'sample']); matches=bykey.get(key,[])
+   if len(matches)!=1: raise SystemExit(f'Expected one count column for {d} ({key}), got {len(matches)}')
+   ci.append(matches[0])
+  for line,row in enumerate(rd,2):
+   if not row or row[0] not in wanted: continue
+   if len(row)!=len(ch): raise SystemExit(f'Invalid count matrix row {line}')
+   if row[0] in count_support: raise SystemExit(f'Duplicate count ID: {row[0]}')
+   try: vals=np.array([float(row[i]) for i in ci],dtype=float)
+   except ValueError: raise SystemExit(f'Nonnumeric count in {row[0]}')
+   if not np.all(np.isfinite(vals) & (vals>=0) & (vals==np.floor(vals))): raise SystemExit(f'Invalid count in {row[0]}')
+   count_support[row[0]]=int(np.sum(vals>=2))
+ missing=wanted-set(count_support)
+ if missing: raise SystemExit(f'{len(missing)} phenotype IDs missing from count matrix; examples: {sorted(missing)[:5]}')
+audit_handle=(staging/'phenotype_eligibility.tsv').open('w',newline='')
+audit_writer=csv.writer(audit_handle,delimiter='\t',lineterminator='\n')
+audit_writer.writerow(['feature_id','n_samples','n_observed','n_nonboundary','sample_variance','n_samples_reads_ge_2','minimum_samples','pass_filter','failure_reason'])
+eligibility_seen=set(); eligibility_pass=0
+def phenotype_eligible(row):
+ global eligibility_pass
+ feature=row[0]
+ if not feature or feature in eligibility_seen: raise SystemExit(f'Empty or duplicate phenotype ID: {feature}')
+ eligibility_seen.add(feature)
+ vals=[]
+ for i in indices:
+  value=row[i].strip()
+  if value in ('','NA','NaN','nan'): continue
+  try: x=float(value)
+  except ValueError: raise SystemExit(f'Nonnumeric phenotype value for {feature}: {value}')
+  if not np.isfinite(x): raise SystemExit(f'Nonfinite phenotype value for {feature}')
+  if q in ('sQTL','cQTL') and not 0<=x<=1: raise SystemExit(f'Fraction out of range: {feature}')
+  vals.append(x)
+ n=len(vals); var=float(np.var(vals,ddof=1)) if n>=2 else float('nan')
+ nb=sum(0.001<x<0.999 for x in vals) if q=='sQTL' else None
+ support=count_support.get(feature) if q!='sQTL' else None
+ reasons=[]
+ if q=='sQTL':
+  if n < math.ceil(.80*len(donors)): reasons.append('low_observed')
+  if nb < required_nonboundary: reasons.append('low_nonboundary')
+  if not np.isfinite(var) or var <= 1e-4: reasons.append('low_variance')
+  if feature == 'chr8:+:79611214-79616822': reasons.append('stmn2_proxy_cryptic_junction')
+ else:
+  if support < required_count: reasons.append('low_backsplice_support')
+  if not np.isfinite(var) or var <= 0: reasons.append('invariant_or_missing')
+ passed=not reasons
+ eligibility_pass+=int(passed)
+ audit_writer.writerow([feature,len(donors),n,'' if nb is None else nb,'' if not np.isfinite(var) else format(var,'.17g'),'' if support is None else support,required_nonboundary if q=='sQTL' else required_count,int(passed),','.join(reasons)])
+ return passed
 for kind,path in files.items():
  with path.open(newline='') as src,(staging/path.name).open('w',newline='') as dst:
   reader=csv.reader(src,delimiter='\t'); writer=csv.writer(dst,delimiter='\t',lineterminator='\n'); h=next(reader); writer.writerow([h[0],*donors]); names=[]
   for line,row in enumerate(reader,2):
    if len(row)!=len(h): raise SystemExit(f'Incorrect number of columns: {path}, line {line}')
    if kind=='covariates': names.append(row[0])
-   writer.writerow([row[0],*[row[i] for i in indices]])
+   if kind!='phenotype' or phenotype_eligible(row):
+    writer.writerow([row[0],*[row[i] for i in indices]])
   if kind=='covariates':
    if names.count('is_als')!=1 or 'STMN2_z' in names: raise SystemExit('Expected one is_als row and no STMN2_z row')
    writer.writerow(['STMN2_z',*[format(float(lookup.loc[d,'STMN2_z']),'.17g') for d in donors]])
+audit_handle.close()
+if eligibility_pass == 0: raise SystemExit('No phenotypes passed eligibility; existing prepared files were not replaced')
+print(f'Eligibility: {eligibility_pass} / {len(eligibility_seen)} phenotypes passed; audit: {out / "phenotype_eligibility.tsv"}')
 for name in (location,'snp_location.txt'):
  (staging/name).symlink_to((base/name).resolve())
 lookup.loc[donors].reset_index().to_csv(staging/'stmn2_scores.tsv',sep='\t',index=False)
