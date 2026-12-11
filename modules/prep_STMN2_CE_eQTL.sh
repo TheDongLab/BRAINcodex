@@ -30,7 +30,7 @@ if [[ ! "$MIN_JUNCTION_READS" =~ ^[1-9][0-9]*$ ]]; then echo 'ERROR: minimum dep
 # Audit the already-prepared STMN2 cohort without rewriting its matrices.
 if [[ "${AUDIT_ONLY:-0}" == 1 ]]; then
 python3 - <<'PYAUDIT'
-import csv, glob, math, os, re, tempfile
+import csv, filecmp, glob, math, os, re, tempfile
 from pathlib import Path
 out=Path(os.environ['OUTDIR']); root=Path(os.environ['BASE']); tissue=os.environ['TISSUE']
 scores=out/'stmn2_scores.tsv'; expression=out/f'expression_{tissue}.txt'
@@ -47,7 +47,12 @@ counts={k:[0,0] for k in keys}; required=set(keys)
 for r in samples:
  sample=r['sample'].replace('-','_')
  matches=glob.glob(str(root/'*'/'RNAseq'/'Processed'/sample/'normalization.tab'))
- if len(matches)!=1: raise SystemExit(f'Expected exactly one normalization.tab for {sample}: {matches}')
+ if not matches: raise SystemExit(f'Missing normalization.tab for {sample}')
+ if len(matches)>1:
+  matches=sorted(matches)
+  if not all(filecmp.cmp(matches[0],p,shallow=False) for p in matches[1:]):
+   raise SystemExit(f'Conflicting normalization.tab files for {sample}: {matches}')
+  print(f'Identical duplicate normalization.tab files for {sample}; using {matches[0]}')
  seen=set()
  with open(matches[0],newline='') as f:
   reader=csv.DictReader(f,delimiter='\t')
@@ -104,6 +109,7 @@ def tissue_key(x):
  if 'occipital' in x: return 'Cortex_Occipital'
  if 'temporal' in x: return 'Cortex_Temporal'
  if 'sensory' in x: return 'Cortex_Sensory'
+ if 'unspecified' in x and 'cortex' in x: return 'Cortex_Unspecified'
  if 'cortex' in x: return 'Cortex_'+re.sub(r'[^a-z0-9]+','_',x).strip('_')
  if 'spinal' in x and 'cord' in x: return 'Spinal_Cord_'+re.sub(r'[^a-z0-9]+','_',x).strip('_')
  return ''
@@ -200,6 +206,7 @@ def region_key(x):
  if 'occipital' in x: return 'Cortex_Occipital'
  if 'temporal' in x: return 'Cortex_Temporal'
  if 'sensory' in x: return 'Cortex_Sensory'
+ if 'unspecified' in x and 'cortex' in x: return 'Cortex_Unspecified'
  if 'cortex' in x: return 'Cortex_'+re.sub(r'[^a-z0-9]+','_',x).strip('_')
  if 'spinal' in x and 'cord' in x: return 'Spinal_Cord_'+re.sub(r'[^a-z0-9]+','_',x).strip('_')
  return ''
@@ -229,7 +236,7 @@ for r in read_tsv(Path(os.environ['JUNCTION_TABLE'])):
  if k not in mapped_samples: continue
  if tissue in ('Cortex','Spinal_Cord'):
   if not sample_regions.get(k) or region_key(r['tissue'])!=sample_regions[k]: continue
- elif r['tissue']!=tissue: continue
+ elif region_key(r['tissue'])!=region_key(tissue): continue
  if k in junctions:
   if stmn2_measurements(junctions[k]) != stmn2_measurements(r):
    raise SystemExit(f'Conflicting STMN2 junction records for sample: {k}')
