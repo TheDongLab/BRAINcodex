@@ -83,7 +83,20 @@ else:
   audit.append(dict(donor=d,stmn2_sample=lookup.loc[d,'sample'],phenotype_sample=' | '.join(matches),status='values_match' if matches else 'no_match_or_no_comparable_values',features_compared=best))
 out.mkdir(parents=True,exist_ok=True)
 audit_path=out/'sample_alignment_audit.tsv'; pd.DataFrame(audit).to_csv(audit_path,sep='\t',index=False)
-if any(r['status'] not in ('match','values_match') for r in audit): raise SystemExit(f'Sample matching failed; inspect {audit_path}')
+# Exclude donors whose circRNA phenotype and STMN2 score use different RNA samples; retain the full set of decisions in sample_alignment_audit.tsv.
+matched_donors = {r['donor'] for r in audit if r['status'] == 'match'}
+excluded_donors = [d for d in donors if d not in matched_donors]
+donors = [d for d in donors if d in matched_donors]
+
+print(f'Excluded {len(excluded_donors)} donors with mismatched or missing samples: '
+      + ', '.join(excluded_donors))
+print(f'Retained {len(donors)} donors with matched RNA samples')
+
+if len(donors) < 3:
+    raise SystemExit(f'Too few matched donors remain: {len(donors)}')
+
+if np.std(lookup.loc[donors, 'STMN2_z'].to_numpy(float), ddof=1) == 0:
+    raise SystemExit('No STMN2 score variation among matched donors')
 # Stage aligned output files, preserving source donor order and existing result directories.
 staging=Path(tempfile.mkdtemp(prefix='.stmn2_prep_',dir=out.parent))
 indices=[headers['phenotype'].index(d) for d in donors]
