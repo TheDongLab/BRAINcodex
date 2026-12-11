@@ -21,7 +21,7 @@ export GTF="${GTF:-$HOME/donglab/references/genome/Homo_sapiens/UCSC/hg38/Annota
 export TDP_PATHOLOGY="${TDP_PATHOLOGY:-$TARGET_ROOT/collections.postmortem_tissue_core.semiquantitative_tdp43_data.csv}"
 export TARGET_METADATA="${TARGET_METADATA:-$TARGET_ROOT/targetALS_rnaseq_metadata.csv}"
 export MIN_CIRC_READS="${MIN_CIRC_READS:-2}"
-export MIN_JUNCTION_READS="${MIN_JUNCTION_READS:-10}"
+export MIN_JUNCTION_READS="${MIN_JUNCTION_READS:-5}"
 python - <<'PYTHON'
 import csv, os, re, math, statistics, gzip, bisect
 from pathlib import Path
@@ -58,6 +58,28 @@ for x in ['Motor Cortex Lateral','Motor Cortex Medial','Lateral Motor Cortex','M
 for x in ['Spinal_Cord_Cervical','Cervical Spinal Cord','Cervical_spinal_cord','Spinal_cord_Cervical','Cervical_Spinal_Cord']: remap[x]='Cervical_Spinal_Cord'
 for x in ['Lumbar Spinal Cord','Spinal_Cord_Lumbosacral','Lumbosacral_Spinal_Cord','Lumbar_spinal_cord','Lumbar_Spinal_Cord']: remap[x]='Lumbar_Spinal_Cord'
 remap.update({'Frontal Cortex':'Frontal_Cortex','Frontal_Cortex':'Frontal_Cortex','Cerebellum':'Cerebellum'})
+# Match directory names regardless of capitalization, spaces, or underscores.
+remap.update({
+  'Spinal_Cord_Lumbar':'Lumbar_Spinal_Cord',
+  'Thoracic_Spinal_Cord':'Thoracic_Spinal_Cord',
+  'Spinal_Cord_Thoracic':'Thoracic_Spinal_Cord',
+  'Cortex_Occipital':'Cortex_Occipital',
+  'Occipital_Cortex':'Cortex_Occipital',
+  'Cortex_Temporal':'Cortex_Temporal',
+  'Temporal_Cortex':'Cortex_Temporal',
+  'Cortex_Sensory':'Cortex_Sensory',
+  'Sensory_Cortex':'Cortex_Sensory',
+  'Cortex_Unspecified':'Cortex_Unspecified',
+})
+def tissue_directory_key(value):
+  return re.sub(r'[^a-z0-9]+', ' ', str(value).lower()).strip()
+normalized_remap = {}
+for alias, canonical in remap.items():
+  key = tissue_directory_key(alias)
+  if key in normalized_remap and normalized_remap[key] != canonical:
+    raise SystemExit(f'Conflicting tissue aliases for {alias}')
+  normalized_remap[key] = canonical
+
 issues=[]; rows=[]; stats=[]
 for dataset,root in roots:
   for processed in sorted(root.glob('*/RNAseq/Processed')):
@@ -66,8 +88,8 @@ for dataset,root in roots:
       if original_tissue!='iPSC_Motor_Neuron': continue
       tissue=original_tissue
     else:
-      if original_tissue not in remap: continue
-      tissue=remap[original_tissue]
+      tissue=normalized_remap.get(tissue_directory_key(original_tissue))
+      if tissue is None: continue
     for sd in sorted(x for x in processed.iterdir() if x.is_dir()):
       row={'dataset':dataset,'tissue':tissue,'original_tissue':original_tissue,'sample':sd.name}; junctions=list((sd/'leafcutter'/'juncs').glob('*.junc')); counts=Counter(); jstatus='ok'
       if len(junctions)!=1: jstatus='missing' if not junctions else 'multiple_files'
