@@ -165,6 +165,17 @@ for kind,path in files.items():
     writer.writerow([row[0],*[row[i] for i in indices]])
   if kind=='covariates':
    if names.count('is_als')!=1 or 'STMN2_z' in names: raise SystemExit('Expected one is_als row and no STMN2_z row')
+   if tissue in ('Cortex','Spinal_Cord'):
+    if 'region' not in lookup.columns: raise SystemExit('Combined cohort requires region in STMN2 scores; rerun eQTL prep')
+    regions=[str(lookup.loc[d,'region']).strip() for d in donors]
+    if any(not region for region in regions): raise SystemExit('Missing region in STMN2 scores')
+    levels=sorted(set(regions))
+    print(f'Region reference: {levels[0]}; counts: '+str({region:regions.count(region) for region in levels}))
+    for region in levels[1:]:
+     cov_name='region_'+re.sub(r'[^A-Za-z0-9_]+','_',region)
+     if cov_name in names: raise SystemExit(f'Region covariate already exists: {cov_name}')
+     writer.writerow([cov_name,*[int(x==region) for x in regions]])
+     names.append(cov_name)
    writer.writerow(['STMN2_z',*[format(float(lookup.loc[d,'STMN2_z']),'.17g') for d in donors]])
 audit_handle.close()
 if eligibility_pass == 0: raise SystemExit('No phenotypes passed eligibility; existing prepared files were not replaced')
