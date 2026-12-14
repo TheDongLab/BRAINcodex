@@ -1,4 +1,5 @@
 circ_mode <- identical(Sys.getenv("EQTL_MODE", "gene"), "circ")
+splicing_mode <- identical(Sys.getenv("EQTL_MODE", "gene"), "splicing")
 ###########################################
 # Rscript to run interaction eQTL analysis using Matrix eQTL
 # Matrix eQTL by Andrey A. Shabalin
@@ -138,7 +139,7 @@ message(paste("## Retained", sum(keep_snps_vector), "statistically stable SNPs f
 
 
 # STMN2-only expression eligibility filter; applied before testing and FDR.
-if (interaction_variable == "STMN2_z" && !circ_mode) {
+if (interaction_variable == "STMN2_z" && !circ_mode && !splicing_mode) {
     eligibility_file <- Sys.getenv("STMN2_GENE_AUDIT", "")
     if (!nzchar(eligibility_file) || !file.exists(eligibility_file)) stop("STMN2_GENE_AUDIT is required")
     eligibility <- read.delim(eligibility_file, stringsAsFactors=FALSE, check.names=FALSE)
@@ -196,10 +197,10 @@ if(gene_location_file_name != "" && snp_location_file_name != "")
     message("## Load gene/SNP location data...")
     snpspos = read.table(snp_location_file_name, header = TRUE, stringsAsFactors = FALSE);
     genepos = read.table(gene_location_file_name, header = TRUE, stringsAsFactors = FALSE);
-    if (circ_mode) {
+    if (circ_mode || splicing_mode) {
         if (anyDuplicated(genepos[[1]])) stop("Duplicated circRNA locations")
         if (!any(genepos[[2]] %in% snpspos[[2]])) stop("No shared circRNA/SNP chromosome labels")
-        message("CircRNA abundance: inverse-normal RPM; cis window around circRNA interval")
+        message(if (splicing_mode) "Splice junction abundance: inverse-normal RPM; cis window around junction span" else "CircRNA abundance: inverse-normal RPM; cis window around circRNA interval")
     }
 
 
@@ -252,6 +253,8 @@ if(gene_location_file_name != "" && snp_location_file_name != "")
     show(me$all$eqtls);
 }
 
-pdf(paste(output_file_name, "pdf", sep="."));
-plot(me);
-dev.off();
+if (!splicing_mode) {
+  pdf(paste(output_file_name, "pdf", sep="."));
+  plot(me);
+  dev.off();
+}
