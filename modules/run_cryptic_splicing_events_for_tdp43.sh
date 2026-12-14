@@ -208,6 +208,24 @@ markers=[('unc13a','UNC13A','#487895'),('stmn2','STMN2','#df8855'),('synj2','SYN
 def event_reads(r,g):
  if g=='unc13a': return int(r['unc13a_128_reads'])+int(r['unc13a_178_reads'])
  return int(r[g+'_cryptic_reads'])
+# Correlation of subject-level measurements with ordered pTDP-43 categories.
+# Spearman treats Absent < Sparse < Moderate < Frequent as ordered labels.
+ordinal_correlations=[]
+def ordinal_stats(values,labels):
+  if len(values)<3 or len(set(values))<2 or len(set(labels))<2: return None,None
+  res=spearmanr(values,labels)
+  if not math.isfinite(float(res.statistic)) or not math.isfinite(float(res.pvalue)): return None,None
+  return float(res.statistic),float(res.pvalue)
+def ordinal_legend(tissue,cell,selected,measure):
+  result=[]; mapping={'Absent':0,'Sparse':1,'Moderate':2,'Frequent':3}
+  for gene,label,color in markers:
+    rr=selected[gene]; raw=[event_reads(r,gene) for r in rr]
+    values=raw if measure=='cryptic_reads' else ([float(r[gene+'_cryptic_fraction']) for r in rr] if measure=='cryptic_fraction' else [int(x>0) for x in raw])
+    labels=[mapping[r['tdp43_'+cell]] for r in rr];rho,p=ordinal_stats(values,labels)
+    ordinal_correlations.append(dict(tissue=tissue,cell_type=cell,gene=label,measure=measure,n=len(rr),rho=rho if rho is not None else '',pvalue=p if p is not None else '',method='Spearman correlation with ordered pathology; subject-level'))
+    rho_text=f'{rho:.2f}' if rho is not None else 'NA'
+    result.append(Patch(color=color,label=label+'  ρ='+rho_text+'  n: '+', '.join(c+' '+str(sum(r['tdp43_'+cell]==c for r in rr)) for c in categories)))
+  return result
 for tissue in sorted({r['tissue'] for r in linked}):
  for cell in ['neuronal','glial']:
   eligible=[r for r in linked if r['tissue']==tissue and r['tdp43_'+cell] and r['subject_id']]
@@ -242,7 +260,7 @@ for tissue in sorted({r['tissue'] for r in linked}):
   from matplotlib.patches import Patch
   ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel('Mean event-supporting junction reads per subject');ax.set_title('Target ALS | '+tissue)
   handles=[Patch(color=color,label=label+'  n: '+', '.join(c+' '+str(sum(r['tdp43_'+cell]==c for r in selected[gene])) for c in categories)) for gene,label,color in markers]
-  ax.legend(handles=handles,loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
+  ax.legend(handles=ordinal_legend(tissue,cell,selected,'cryptic_reads'),loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
   add_junction_key(fig)
   fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_mean_cryptic_reads.png',dpi=170,bbox_inches='tight');plt.close(fig)
   fig,ax=plt.subplots(figsize=(12,8));fig.subplots_adjust(bottom=.43)
@@ -251,7 +269,7 @@ for tissue in sorted({r['tissue'] for r in linked}):
       vals=[100*float(r[gene+'_cryptic_fraction']) for r in selected[gene] if r['tdp43_'+cell]==category]
       if vals: ax.boxplot([vals],positions=[i+(j-1.5)*width],widths=.12,patch_artist=True,boxprops=dict(facecolor=color,alpha=.65),medianprops=dict(color='black'),showfliers=True)
   ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel('Event junction fraction (%)');ax.set_title('Target ALS | '+tissue)
-  ax.legend(handles=handles,loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
+  ax.legend(handles=ordinal_legend(tissue,cell,selected,'cryptic_fraction'),loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
   add_junction_key(fig)
   fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_combined_splicing.png',dpi=170,bbox_inches='tight');plt.close(fig)
   fig,ax=plt.subplots(figsize=(12,8));fig.subplots_adjust(bottom=.43)
@@ -262,7 +280,7 @@ for tissue in sorted({r['tissue'] for r in linked}):
       ax.bar(i+(j-1.5)*width,positive,width,bottom=len(rr)-positive,color=color)
       if rr: ax.annotate(str(positive),(i+(j-1.5)*width,len(rr)),xytext=(0,3),textcoords='offset points',ha='center',fontsize=7)
   ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel('Subjects (solid = event detected)');ax.set_title('Target ALS | '+tissue)
-  ax.legend(handles=handles,loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
+  ax.legend(handles=ordinal_legend(tissue,cell,selected,'cryptic_detected_gt0'),loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
   add_junction_key(fig)
   fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_combined_detection.png',dpi=170,bbox_inches='tight');plt.close(fig)
 write('tdp43_selected_subject_samples.tsv',selected_samples,['tissue','original_tissue','cell_type','gene','subject_id','sample','category','junction_depth','pathology_match','candidate_samples'])
@@ -429,6 +447,28 @@ for sel in selected_samples:
   crypt=event_reads(r,g)
   corr_input.append(dict(tissue=sel['tissue'],cell_type=cell,gene=g.upper(),subject_id=sel['subject_id'],sample=sel['sample'],original_tissue=sel['original_tissue'],pathology_match=sel['pathology_match'],category=sel['category'],junction_depth=sel['junction_depth'],cryptic_reads=crypt,cryptic_fraction=float(r[g+'_cryptic_fraction']),mapped_reads=denom if denom is not None else '',cryptic_rpm=crypt*1e6/denom if denom is not None else '',rpm_status=('provided_table' if rpm_file else 'flagstat_primary_plus_supplementary') if denom is not None else 'missing_denominator'))
 write('psi_rpm_subjects.tsv',corr_input,['tissue','cell_type','gene','subject_id','sample','original_tissue','pathology_match','category','junction_depth','cryptic_reads','cryptic_fraction','mapped_reads','cryptic_rpm','rpm_status'])
+# RPM means computed from the same event-selected subjects with valid library totals.
+rpm_summary=[]
+for tissue,cell in sorted({(r['tissue'],r['cell_type']) for r in corr_input}):
+  fig,ax=plt.subplots(figsize=(12,8));fig.subplots_adjust(bottom=.39);width=.15
+  legend=[]
+  for j,(g,label,color) in enumerate(markers):
+    rr=[r for r in corr_input if r['tissue']==tissue and r['cell_type']==cell and r['gene']==label and r['cryptic_rpm']!='']
+    rho,p=ordinal_stats([r['cryptic_rpm'] for r in rr],[order[r['category']] for r in rr])
+    ordinal_correlations.append(dict(tissue=tissue,cell_type=cell,gene=label,measure='cryptic_rpm',n=len(rr),rho=rho if rho is not None else '',pvalue=p if p is not None else '',method='Spearman correlation with ordered pathology; subject-level'))
+    rho_text=f'{rho:.2f}' if rho is not None else 'NA'
+    legend.append(Patch(color=color,label=label+'  ρ='+rho_text+'  n: '+', '.join(c+' '+str(sum(r['category']==c for r in rr)) for c in categories)))
+    for i,c in enumerate(categories):
+      vals=[r['cryptic_rpm'] for r in rr if r['category']==c]
+      mean=statistics.mean(vals) if vals else None
+      rpm_summary.append(dict(tissue=tissue,cell_type=cell,category=c,gene=label,n=len(vals),mean_cryptic_rpm=mean if mean is not None else ''))
+      if mean is not None:
+        x=i+(j-1.5)*width;ax.bar(x,mean,width,color=color);ax.annotate(f'{mean:.3g}',(x,mean),xytext=(0,3),textcoords='offset points',ha='center',fontsize=7)
+  ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel('Mean cryptic junction reads per million nonsecondary alignments');ax.set_title('Target ALS | '+tissue)
+  ax.legend(handles=legend,loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
+  fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_mean_cryptic_rpm.png',dpi=170,bbox_inches='tight');plt.close(fig)
+write('tdp43_mean_cryptic_rpm.tsv',rpm_summary,['tissue','cell_type','category','gene','n','mean_cryptic_rpm'])
+write('tdp43_ordinal_correlations.tsv',ordinal_correlations,['tissue','cell_type','gene','measure','n','rho','pvalue','method'])
 for tissue,cell,gene in sorted({(r['tissue'],r['cell_type'],r['gene']) for r in corr_input}):
   group=[r for r in corr_input if r['tissue']==tissue and r['cell_type']==cell and r['gene']==gene]
   paired=[r for r in group if r['cryptic_rpm']!='']
