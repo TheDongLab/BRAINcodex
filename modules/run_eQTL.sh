@@ -4,7 +4,7 @@
 #SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/run_eQTL_%j.err
 #SBATCH --partition=week
 #SBATCH --time=6-23:00:00
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=1
 #SBATCH --mem=64G
 
 set -euo pipefail
@@ -13,7 +13,7 @@ module load R
 # ── Arguments ─────────────────────────────────────────────────────────
 if [ $# -lt 1 ]; then
     echo "ERROR: Missing tissue argument."
-    echo "Usage: EXPERIMENT=target_ALS|answer_ALS sbatch run_eQTL.sh \"Cerebellum\" [circ] [standard|interaction] [sub_dir]"
+    echo "Usage: EXPERIMENT=target_ALS|answer_ALS sbatch run_eQTL.sh \"Cerebellum\" [circ|splicing] [standard|interaction] [sub_dir]"
     exit 1
 fi
 
@@ -28,7 +28,7 @@ TISSUE="$1"
 MODE=gene
 POSITIONAL=()
 for arg in "${@:2}"; do
-    if [ "$arg" = circ ]; then MODE=circ; else POSITIONAL+=("$arg"); fi
+    case "$arg" in circ|splicing) if [[ "$MODE" != gene && "$MODE" != "$arg" ]]; then echo "Conflicting phenotype modes" >&2; exit 1; fi; MODE="$arg";; *) POSITIONAL+=("$arg");; esac
 done
 RUN_TYPE="${POSITIONAL[0]:-standard}"
 SUB_DIR="${POSITIONAL[1]:-}"
@@ -39,7 +39,7 @@ if [[ "$RUN_TYPE" != "standard" && "$RUN_TYPE" != "interaction" ]]; then
 fi
 
 ANALYSIS=eQTL
-if [ "$MODE" = circ ]; then ANALYSIS=circ_eQTL; fi
+case "$MODE" in circ) ANALYSIS=circ_eQTL;; splicing) ANALYSIS=splicing_eQTL;; esac
 export EQTL_MODE="$MODE"
 TISSUE_DIR=$(echo "$TISSUE" | tr ' ' '_')
 
@@ -75,6 +75,7 @@ fi
 # STMN2 uses separately prepared, aligned matrices. Existing defaults are unchanged.
 INTERACTION_VARIABLE="${INTERACTION_VARIABLE:-is_als}"
 export INTERACTION_VARIABLE
+if [[ "$MODE" == splicing && ( "$INTERACTION_VARIABLE" != STMN2_z || "$RUN_TYPE" != interaction || "$EXPERIMENT" != target_ALS ) ]]; then echo "Splicing mode currently supports Target ALS STMN2_z interaction runs only" >&2; exit 1; fi
 if [[ "$INTERACTION_VARIABLE" != is_als && "$INTERACTION_VARIABLE" != STMN2_z ]]; then echo "ERROR: Unsupported INTERACTION_VARIABLE" >&2; exit 1; fi
 if [[ "$INTERACTION_VARIABLE" == STMN2_z ]]; then
     if [[ "$RUN_TYPE" != interaction || -n "$SUB_DIR" ]]; then echo "ERROR: STMN2_z requires interaction mode and no subdirectory argument" >&2; exit 1; fi
@@ -169,15 +170,32 @@ setnames(snp,c("snpid","chr","pos")); setnames(gene,c("geneid","gene_chr","gene_
 if ("SNP" %in% names(x)) setnames(x,"SNP","snpid")
 if ("gene" %in% names(x)) setnames(x,"gene","geneid")
 x <- merge(x,snp,by="snpid",all.x=TRUE); x <- merge(x,gene,by="geneid",all.x=TRUE)
+splicing <- Sys.getenv("EQTL_MODE") == "splicing"
+if (splicing) {
+  annotation <- fread(file.path(dirname(dirname(prefix)),"splicing_annotation.tsv"))
+  if (anyDuplicated(annotation$geneid)) stop("Duplicated junction annotation")
+  x <- merge(x,annotation,by="geneid",all.x=TRUE)
+}
 y <- x[!is.na(FDR) & FDR < threshold]; y <- y[order(`p-value`)]
 fwrite(x,paste0(prefix,".full_annotated.txt"),sep="\t")
 fwrite(y,paste0(prefix,".FDR",threshold,".txt"),sep="\t")
 fwrite(y[!duplicated(geneid)],paste0(prefix,".lead_snps.txt"),sep="\t")
-fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
+if (splicing) {
+  u <- x[grepl("(^|;)UNC13A(;|$)",host_gene)][order(`p-value`)]
+  fwrite(u,paste0(prefix,".UNC13A_reported_pairs.txt"),sep="\t")
+  # All significant UNC13A pairs and the strongest reported pair per junction.
+  z <- unique(rbind(u[!is.na(FDR)&FDR<threshold,.(geneid,snpid)],u[!duplicated(geneid),.(geneid,snpid)]))
+  fwrite(z,paste0(prefix,".top_for_boxplot.txt"),sep="\t")
+} else fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
 message("STMN2 FDR-significant pairs: ",nrow(y))
 RSTMN2
     export STMN2_RESULTS_FILE="${OUTPUT_PREFIX}.full_annotated.txt"
-    echo "[STMN2] Generating continuous-score plots for FDR-significant pairs..."
+    if [[ "$MODE" == splicing ]]; then
+        Rscript "$PIPELINE/_splicing_STMN2_main_effect.R" "$EXPR_FILE" "$COV_FILE" "$INDIR/splicing_annotation.tsv" "$OUTPUT_PREFIX"
+        echo "[STMN2] Generating UNC13A-only interaction plots..."
+    else
+        echo "[STMN2] Generating continuous-score plots for FDR-significant pairs..."
+    fi
     Rscript "$PIPELINE/_eQTL_boxplot_LINEAR_CROSS.R" "${OUTPUT_PREFIX}.top_for_boxplot.txt" "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" "$SNP_LOC" "$OUTDIR" "$FILE_PREFIX"
     echo "STMN2 run complete: $OUTDIR (diagnosis adjustment: $STMN2_ADJUST_DIAGNOSIS)"
     exit 0
