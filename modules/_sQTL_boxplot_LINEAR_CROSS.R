@@ -28,6 +28,56 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
   pairs <- fread(GSfile, header=TRUE)
   if (ncol(pairs)<2) stop("Pairs file must have phenotype and SNP columns")
   setnames(pairs, names(pairs)[1:2], c("phenotype_id","snpid"))
+
+  # GENCODE v49 gene-body overlaps for the selected event intervals.
+  # Report all annotated gene names on either strand; the event need not be
+  # annotated as a transcript itself. chr-prefixed and unprefixed names match.
+  gene_subtitles <- function(event_ids, event_type) {
+    gtf_path <- path.expand(Sys.getenv("GTF", "~/donglab/references/genome/Homo_sapiens/UCSC/hg38/Annotation/gencode/gencode.v49.annotation.gtf"))
+    if (!file.exists(gtf_path)) stop("GENCODE GTF not found: ", gtf_path)
+    event_ids <- unique(as.character(event_ids))
+    parse_event <- function(id) {
+      pattern <- if (event_type == "splicing") "^([^:]+):[+-]:([0-9]+)-([0-9]+)$" else "^([^:]+):([0-9]+)-([0-9]+):[+-]$"
+      parts <- regmatches(id, regexec(pattern, id, perl=TRUE))[[1]]
+      if (length(parts) != 4L) stop("Cannot parse event coordinates: ", id)
+      start <- as.numeric(parts[3]); end <- as.numeric(parts[4])
+      if (!is.finite(start) || !is.finite(end) || start < 0 || end < start) stop("Invalid event coordinates: ", id)
+      # circRNA IDs use BED-style zero-based start and exclusive end.
+      # The splicing matrix preserves the LeafCutter PSI coordinate values.
+      if (event_type == "circ") start <- start + 1
+      if (start > end) stop("Empty event interval: ", id)
+      list(chr=sub("^chr", "", parts[2], ignore.case=TRUE), start=start, end=end)
+    }
+    events <- lapply(event_ids, parse_event)
+    overlaps <- setNames(vector("list", length(event_ids)), event_ids)
+    con <- if (grepl("[.]gz$", gtf_path, ignore.case=TRUE)) gzfile(gtf_path, "rt") else file(gtf_path, "rt")
+    on.exit(close(con), add=TRUE)
+    gene_features <- 0L
+    repeat {
+      lines <- readLines(con, n=50000L, warn=FALSE)
+      if (!length(lines)) break
+      lines <- lines[!startsWith(lines, "#") & grepl("\tgene\t", lines, fixed=TRUE)]
+      for (line in lines) {
+        fields <- strsplit(line, "\t", fixed=TRUE)[[1]]
+        if (length(fields) < 9L || fields[3] != "gene") next
+        gene_features <- gene_features + 1L
+        gene_chr <- sub("^chr", "", fields[1], ignore.case=TRUE)
+        lo <- suppressWarnings(as.numeric(fields[4])); hi <- suppressWarnings(as.numeric(fields[5]))
+        if (!is.finite(lo) || !is.finite(hi) || hi < lo) stop("Invalid GTF gene coordinates")
+        match_name <- regmatches(fields[9], regexec("(?:^|;[[:space:]]*)gene_name[[:space:]]+\\\"([^\\\"]+)\\\"", fields[9], perl=TRUE))[[1]]
+        if (length(match_name) < 2L || !nzchar(match_name[2])) next
+        for (i in seq_along(events)) {
+          e <- events[[i]]
+          if (identical(toupper(e$chr), toupper(gene_chr)) && e$start <= hi && e$end >= lo)
+            overlaps[[i]] <- c(overlaps[[i]], match_name[2])
+        }
+      }
+    }
+    if (!gene_features) stop("No gene features found in GTF: ", gtf_path)
+    setNames(vapply(overlaps, function(x) if (length(x)) paste(sort(unique(x)), collapse="; ") else "No annotated genes", character(1)), event_ids)
+  }
+  event_genes <- gene_subtitles(pairs$phenotype_id, "splicing")
+
   geno <- fread(snp_file); pheno <- fread(psi_file); covar <- fread(cov_file); loc <- fread(snp_loc)
   setnames(geno,1,"snpid"); setnames(pheno,1,"phenotype_id"); setnames(covar,1,"id")
   ids <- names(pheno)[-1]
@@ -58,18 +108,21 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
       if (nrow(pr)!=1 || nrow(gr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1],a$alt[1]))) { message("Skipping ",event," / ",snp,": missing or ambiguous allele mapping"); next }
       y <- as.numeric(unlist(pr[,-1,with=FALSE],use.names=FALSE)); g <- as.numeric(unlist(gr[,-1,with=FALSE],use.names=FALSE)); if (a$counted[1]==a$ref[1]) g <- 2-g
       ok <- is.finite(y)&is.finite(g)&is.finite(z)&g %in% c(0,1,2); if(sum(ok)<5) next
-      yy<-y[ok]; gg<-g[ok]; zz<-z[ok]; status<-dx[ok]; rg<-ifelse(reads[ok]>=2,2L,1L)
+      if (any(y[ok] < 0 | y[ok] > 1)) stop("Expected phenotype fractions in [0, 1]")
+      yy<-100*y[ok]; gg<-g[ok]; zz<-z[ok]; status<-dx[ok]; rg<-ifelse(reads[ok]>=2,2L,1L)
       if (style=="interaction") {
-        cols<-c("#1b6ca8","#dd7a21","#8b4ca5"); par(mar=c(5,4,4,12),xpd=FALSE)
-        plot(zz,yy,type="n",xlab="STMN2 cryptic fraction (cohort z-score)",ylab="Splicing junction PSI",main=paste(event,"|",snp),sub="Descriptive, unadjusted fits")
+        cols<-c("#1b6ca8","#dd7a21","#8b4ca5"); par(mar=c(5,4,5,12),xpd=FALSE)
+        plot(zz,yy,type="n",xlab="STMN2 cryptic fraction (cohort z-score)",ylab="Splicing junction PSI (%)",main=paste(event,"|",snp),sub="Descriptive, unadjusted fits")
+        mtext(event_genes[[event]], side=3, line=0.25, cex=0.5*par("cex.main"))
         points(zz,yy,col=cols[gg+1],pch=ifelse(status==1,16,1),cex=.7)
         for(k in 0:2) { use<-gg==k; if(sum(use)>=3 && length(unique(zz[use]))>=2) abline(lm(yy[use]~zz[use]),col=cols[k+1],lwd=2) }
         names3<-c(paste0("Ref/Ref ",a$ref[1],"/",a$ref[1]),paste0("Het ",a$ref[1],"/",a$alt[1]),paste0("Hom Alt ",a$alt[1],"/",a$alt[1]))
         legend("topright",inset=c(-.34,0),xpd=NA,legend=paste0(names3," (n=",tabulate(gg+1,3),")"),col=cols,pch=16,bty="n",cex=.7)
         legend("topright",inset=c(-.34,.25),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.8)
       } else {
-        cols<-c("#1b6ca8","#d66a15"); par(mar=c(9,4.5,4,11),xpd=FALSE)
-        plot(NA,xlim=c(.65,3.35),ylim=range(yy),xaxt="n",xlab="",ylab="Splicing junction PSI",main=paste(event,"|",snp))
+        cols<-c("#1b6ca8","#d66a15"); par(mar=c(9,4.5,5,11),xpd=FALSE)
+        plot(NA,xlim=c(.65,3.35),ylim=c(0,100),xaxt="n",xlab="",ylab="Splicing junction PSI (%)",main=paste(event,"|",snp))
+        mtext(event_genes[[event]], side=3, line=0.25, cex=0.5*par("cex.main"))
         axis(1,at=1:3,labels=FALSE); cnt<-table(factor(gg,levels=0:2),factor(rg,levels=1:2))
         mtext(c("Ref/Ref","Het","Hom Alt"),side=1,at=1:3,line=1.1,cex=.8)
         mtext(c(paste0(a$ref[1],"/",a$ref[1]),paste0(a$ref[1],"/",a$alt[1]),paste0(a$alt[1],"/",a$alt[1])),side=1,at=1:3,line=2,cex=.8)
