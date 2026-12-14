@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=prep_eQTL
-#SBATCH --output=/home/zw529/donglab/data/answer_ALS/QTL/%x_%j.out
-#SBATCH --error=/home/zw529/donglab/data/answer_ALS/QTL/%x_%j.err
+#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/%x_%j.out
+#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/%x_%j.err
 #SBATCH --time=12:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=649G
@@ -15,7 +15,7 @@ module load Python-bundle-PyPI/2024.06-GCCcore-13.3.0
 module load BCFtools
 
 if [ "$#" -lt 1 ]; then
-    echo "Usage: EXPERIMENT=target_ALS|answer_ALS sbatch prep_eQTL.sh TISSUE [circ]" >&2
+    echo "Usage: EXPERIMENT=target_ALS|answer_ALS sbatch prep_eQTL.sh TISSUE [circ|splicing]" >&2
     exit 1
 fi
 
@@ -29,12 +29,13 @@ case "$EXPERIMENT" in
 esac
 
 case "$MODE" in
-    gene|circ) ;;
-    *) echo "Usage: EXPERIMENT=target_ALS|answer_ALS sbatch prep_eQTL.sh TISSUE [circ]" >&2; exit 1 ;;
+    gene|circ|splicing) ;;
+    *) echo "Usage: EXPERIMENT=target_ALS|answer_ALS sbatch prep_eQTL.sh TISSUE [circ|splicing]" >&2; exit 1 ;;
 esac
 
 ANALYSIS=eQTL
-if [ "$MODE" = circ ]; then ANALYSIS=circ_eQTL; fi
+case "$MODE" in circ) ANALYSIS=circ_eQTL;; splicing) ANALYSIS=splicing_eQTL;; esac
+if [[ "$MODE" == splicing && "$EXPERIMENT" != target_ALS ]]; then echo "Splicing expression mode supports Target ALS only" >&2; exit 1; fi
 
 SCRIPT_DIR="${QTL_PIPELINE:-/home/zw529/donglab/pipelines/scripts/QTL}"
 if [ "$MODE" = circ ]; then
@@ -68,6 +69,7 @@ mkdir -p "$OUTDIR"
 PLINK="$QTL_DIR/plink"
 EXPR="$QTL_DIR/expression_matrix.txt"
 if [ "$MODE" = circ ]; then EXPR="$QTL_DIR/circ_rpm_matrix.txt"; fi
+if [ "$MODE" = splicing ]; then EXPR="$QTL_DIR/splicing_rpm_matrix.txt"; fi
 SEX_MISMATCH_FILE="$OUTDIR/potential_sex_mismatches.txt"
 
 # --- GENOTYPE INPUTS ---
@@ -133,6 +135,8 @@ import pandas as pd
 from scipy.stats import norm
 
 circ_mode = "$MODE" == "circ"
+splicing_mode = "$MODE" == "splicing"
+read_mode = circ_mode or splicing_mode
 experiment = "$EXPERIMENT"
 tissue = "$TISSUE"
 sys.path.insert(0, "$SCRIPT_DIR")
@@ -177,7 +181,7 @@ try:
 except FileNotFoundError:
     sex_mismatch_samples = set()
 
-if circ_mode:
+if read_mode:
     mismatch_path = Path("$BASE/$TISSUE_DIR/eQTL/potential_sex_mismatches.txt")
     if mismatch_path.exists():
         sex_mismatch_samples.update(
@@ -187,7 +191,7 @@ if circ_mode:
 if experiment == "target_ALS":
     # Keep existing TargetALS metadata and tissue-selection behavior.
     breakdown = None
-    if not circ_mode and tissue not in ("Cortex", "Spinal_Cord"):
+    if not read_mode and tissue not in ("Cortex", "Spinal_Cord"):
         breakdown = pd.read_csv("$BREAKDOWN_TSV", sep='\\t')
 
     meta = pd.read_csv("$METADATA_CSV", low_memory=False)
@@ -204,11 +208,11 @@ if experiment == "target_ALS":
         "Frontal_Cortex": "Frontal Cortex|Frontal",
         "Cerebellum": "Cerebellum"
     }
-    if circ_mode:
+    if read_mode:
         patterns["Lumbar_Spinal_Cord"] += "|Lumbosacaral"
     pattern = patterns.get(tissue, tissue)
 
-    if circ_mode or tissue in ("Cortex", "Spinal_Cord"):
+    if read_mode or tissue in ("Cortex", "Spinal_Cord"):
         meta_tissue = meta[meta["tissue"].astype("string").str.contains(pattern, case=False, na=False)].copy()
     else:
         approved_subjects = breakdown[
@@ -283,7 +287,7 @@ final_aligned_subjects = []
 for subject in common_subjects:
     row = meta_unique.loc[meta_unique[subject_col].astype(str) == subject].iloc[0]
     hra = row['hra_clean']
-    if circ_mode or experiment == "answer_ALS":
+    if read_mode or experiment == "answer_ALS":
         matches = [c for c in expr_headers if c == hra]
     else:
         matches = [c for c in expr_headers if c.startswith(hra)]
@@ -294,7 +298,7 @@ for subject in common_subjects:
 if not final_aligned_subjects:
     raise SystemExit("No shared donors remain across metadata, genotype, and expression inputs.")
 
-expr_id = 'circ_id' if circ_mode else 'gene_id'
+expr_id = 'junction_id' if splicing_mode else ('circ_id' if circ_mode else 'gene_id')
 expr = pd.read_csv(
     "$EXPR", sep='\\t',
     usecols=[expr_id] + [sub_to_hra[s] for s in final_aligned_subjects],
@@ -324,7 +328,7 @@ def convert_to_rsid(full_id):
     return clean_id
 
 # Preserve the existing TargetALS gene-mode SNP filtering.
-if experiment == "target_ALS" and not circ_mode:
+if experiment == "target_ALS" and not read_mode:
     min_maf = 0.05
     snp_numeric = snp_final.apply(pd.to_numeric, errors='coerce')
     n_called = snp_numeric.notna().sum(axis=1)
@@ -396,7 +400,15 @@ else:
 
 # Circ mode: TargetALS continues to use the shared helper. For AnswerALS,
 # reproduce its circ/sample behavior without constructing a full SNP DataFrame.
-if circ_mode and experiment == "target_ALS":
+if splicing_mode:
+    from splicing_eqtl import prepare_splicing
+    expr_final, snp_final, cov_final = prepare_splicing(
+        expr_final, snp_final, cov_final, "$OUTDIR", "$TISSUE_DIR",
+        "$QTL_DIR/splicing_annotation.tsv", sub_to_hra
+    )
+    num_final = expr_final.shape[1]
+
+elif circ_mode and experiment == "target_ALS":
     from circ_eqtl import prepare_circ
     expr_final, snp_final, cov_final = prepare_circ(
         expr_final, snp_final, cov_final, "$OUTDIR", "$TISSUE_DIR",
@@ -693,7 +705,7 @@ BEGIN {
     if (!seen[final_id]++) print final_id, final_chr, pos
 }' "$BIM" >> "$OUTDIR/snp_location.txt"
 
-if [ "$MODE" != circ ]; then
+if [ "$MODE" = gene ]; then
     printf "geneid\tchr\tleft\tright\n" > "$OUTDIR/gene_location.txt"
     awk 'BEGIN{OFS="\t"} {gene=$4; sub(/___.*$/, "", gene); if (!seen[gene]++) print gene, $1, $2, $3}' \
         "$GTF_BED6" >> "$OUTDIR/gene_location.txt"
