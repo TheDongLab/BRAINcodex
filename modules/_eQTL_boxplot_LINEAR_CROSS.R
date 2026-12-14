@@ -1,5 +1,7 @@
 #!/usr/bin/env Rscript
 circ_mode <- identical(Sys.getenv("EQTL_MODE", "gene"), "circ")
+splicing_mode <- identical(Sys.getenv("EQTL_MODE", "gene"), "splicing")
+read_mode <- circ_mode || splicing_mode
 ###########################################
 # _eQTL_boxplot_LINEAR_CROSS.R
 # Diagnosis interaction expression plots; regression is descriptive and unadjusted
@@ -44,7 +46,7 @@ pairs <- fread(GSfile, header=TRUE)
 if (!all(c("geneid", "snpid") %in% names(pairs))) stop("Pairs file must have geneid and snpid columns after gene-name conversion")
 if (!("gene_symbol" %in% names(pairs))) pairs[, gene_symbol := geneid]
 # GENCODE annotation used by this pipeline; allow an explicit override.
-if (!circ_mode) {
+if (!read_mode) {
   gtf <- path.expand(Sys.getenv("GTF", "~/donglab/references/genome/Homo_sapiens/UCSC/hg38/Annotation/gencode/gencode.v49.annotation.gtf"))
   if (!file.exists(gtf)) {
     warning("GENCODE GTF not found; retaining existing gene labels: ",gtf)
@@ -77,16 +79,16 @@ if (!circ_mode) {
     message("# Unique GTF gene symbols resolved: ",sum(!is.na(mapped)))
   }
 }
-if (circ_mode) {
-    if (nrow(pairs) == 0) { message("No significant circRNA pairs to plot"); quit(status=0) }
-    annotation_path <- file.path(dirname(expr_file), "circ_annotation.tsv")
+if (read_mode) {
+    if (nrow(pairs) == 0) { message("No selected RNA junction pairs to plot"); quit(status=0) }
+    annotation_path <- file.path(dirname(expr_file), if (splicing_mode) "splicing_annotation.tsv" else "circ_annotation.tsv")
     if (file.exists(annotation_path)) {
         annotation <- fread(annotation_path)
         pairs <- merge(pairs, annotation, by="geneid", all.x=TRUE, sort=FALSE)
         pairs[, gene_symbol := ifelse(is.na(host_gene) | host_gene == "", geneid, paste0(host_gene, " | ", geneid))]
     } else { pairs[, gene_symbol := geneid] }
 }
-phenotype_label <- if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Expression (Z-score)"
+phenotype_label <- if (splicing_mode) "Splice junction RPM (inverse-normal transformed)" else if (circ_mode) "circRNA RPM (inverse-normal transformed)" else "Expression (Z-score)"
 
 message("# Loading genomic matrices...")
 snp_mat  <- fread(snp_file, header=TRUE)
@@ -218,7 +220,7 @@ if (interaction_variable == "STMN2_z") {
   if (!("sample" %in% names(scores))) stop("STMN2 score table requires sample IDs")
   sample_keys <- gsub("-", "_", trimws(as.character(scores$sample)), fixed=TRUE)
   if (anyNA(sample_keys) || any(!nzchar(sample_keys)) || anyDuplicated(sample_keys)) stop("Invalid or duplicated RNA sample IDs")
-  if (circ_mode) {
+  if (read_mode) {
     provenance_path <- file.path(dirname(dirname(expr_file)), "selected_samples.tsv")
     if (!file.exists(provenance_path)) stop("Missing circ-eQTL selected-sample provenance: ", provenance_path)
     provenance <- fread(provenance_path, colClasses=list(character=c("donor_id","sample_id")))
@@ -227,7 +229,7 @@ if (interaction_variable == "STMN2_z") {
     if (anyNA(ix)) stop("Missing circ-eQTL sample provenance for donors")
     recorded <- gsub("-", "_", trimws(as.character(provenance$sample_id[ix])), fixed=TRUE)
     if (anyNA(recorded) || any(recorded != sample_keys)) stop("Circ-eQTL selected samples do not match STMN2 RNA samples")
-    rpm_path <- Sys.getenv("CIRC_RPM_MATRIX", file.path(path.expand("~/donglab/data"), experiment, "QTL", "circ_rpm_matrix.txt"))
+    rpm_path <- if (splicing_mode) Sys.getenv("SPLICING_RPM_MATRIX", file.path(dirname(dirname(expr_file)),paste0("splicing_rpm_",tissue,".txt"))) else Sys.getenv("CIRC_RPM_MATRIX", file.path(path.expand("~/donglab/data"), experiment, "QTL", "circ_rpm_matrix.txt"))
     if (!file.exists(rpm_path)) stop("Missing circRNA RPM matrix: ",rpm_path)
     rpm_header <- names(fread(rpm_path,nrows=0,check.names=FALSE))
     if (anyDuplicated(rpm_header)) stop("Duplicate RPM matrix column names")
@@ -236,7 +238,8 @@ if (interaction_variable == "STMN2_z") {
       if (length(hits)!=1L) stop("Expected one RPM sample column for ",k,"; found ",paste(hits,collapse=","))
       hits
     }
-    rpm_cols <- vapply(sample_keys,find_column,character(1))
+    rpm_cols <- if (splicing_mode) sample_ids else vapply(sample_keys,find_column,character(1))
+    if (!all(rpm_cols %in% rpm_header)) stop("Requested donor/sample missing from RPM matrix")
     if (anyDuplicated(rpm_cols)) stop("RPM sample columns are not unique")
     wanted_genes <- unique(as.character(pairs$geneid))
     rpm <- fread(rpm_path,select=unname(c(rpm_header[1],rpm_cols)),check.names=FALSE)
@@ -269,14 +272,14 @@ if (interaction_variable == "STMN2_z") {
   }
   if (!capabilities("cairo")) stop("Cairo graphics is required for the ≥ symbol in genotype plots")
   for (display_type in c("expression", "TPM")) {
-  categorical_output <- file.path(out_dir, paste0(tissue, if (display_type=="TPM") { if (circ_mode) "_STMN2_genotype_category_RPM_plots.pdf" else "_STMN2_genotype_category_TPM_plots.pdf" } else "_STMN2_genotype_category_plots.pdf"))
+  categorical_output <- file.path(out_dir, paste0(tissue, if (display_type=="TPM") { if (read_mode) "_STMN2_genotype_category_RPM_plots.pdf" else "_STMN2_genotype_category_TPM_plots.pdf" } else "_STMN2_genotype_category_plots.pdf"))
   grDevices::cairo_pdf(categorical_output, width=9, height=7, family="sans")
   n_cat <- 0L
   for (i in seq_len(nrow(pairs))) {
     gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
     er <- expr_mat[list(gene), on="geneid", nomatch=NULL]; sr <- snp_mat[list(snp), on="snpid", nomatch=NULL]; a <- alleles[list(snp), on="snpid", nomatch=NULL]
     if (nrow(er)!=1 || nrow(sr)!=1 || nrow(a)!=1 || is.na(a$counted[1]) || !(a$counted[1] %in% c(a$ref[1], a$alt[1]))) next
-    y <- if (display_type=="TPM") log10(as.numeric(tpm_matrix[if (circ_mode) gene else sub("\\.[0-9]+$", "",gene),]) + 1) else as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
+    y <- if (display_type=="TPM") log10(as.numeric(tpm_matrix[if (read_mode) gene else sub("\\.[0-9]+$", "",gene),]) + 1) else as.numeric(unlist(er[, -1, with=FALSE], use.names=FALSE))
     g <- as.numeric(unlist(sr[, -1, with=FALSE], use.names=FALSE))
     if (a$counted[1] == a$ref[1]) g <- 2-g
     good <- is.finite(y) & is.finite(g) & is.finite(z)
@@ -291,7 +294,7 @@ if (interaction_variable == "STMN2_z") {
     set.seed(i); dx <- runif(length(y),-.09,.09); dy <- diff(range(y)); jy <- if (dy>0) runif(length(y),-.006*dy,.006*dy) else rep(0,length(y))
     par(mar=c(9,4.5,4,11), xpd=FALSE)
     # Separate translucent Tukey boxplots for each genotype and read-count group.
-    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="", ylab=if (circ_mode) { if (display_type=="TPM") "circRNA abundance (log10(BSJ RPM + 1))" else "circRNA abundance (rank-based inverse-normal score)" } else if (display_type=="TPM") "Gene expression (log10(TPM + 1))" else "Gene expression (rank-based inverse-normal score)", main=paste(pairs$gene_symbol[i],"|",snp))
+    plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="", ylab=if (read_mode) { if (display_type=="TPM") if (splicing_mode) "Splice junction expression (log10(RPM + 1))" else "circRNA abundance (log10(BSJ RPM + 1))" else if (splicing_mode) "Splice junction expression (rank-based inverse-normal score)" else "circRNA abundance (rank-based inverse-normal score)" } else if (display_type=="TPM") "Gene expression (log10(TPM + 1))" else "Gene expression (rank-based inverse-normal score)", main=paste(pairs$gene_symbol[i],"|",snp))
     axis(1,at=1:3,labels=FALSE)
     # Draw each line separately below the panel; multiline mtext can overlap its border.
     genotype_labels <- c("Ref/Ref", "Het", "Hom Alt")
@@ -326,7 +329,7 @@ if (interaction_variable == "STMN2_z") {
     legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
     legend("topright",inset=c(-.34,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
     mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.53)
-    caption <- if (circ_mode) { if (display_type=="TPM") "log10(BSJ RPM + 1) from matched RNA samples; p and beta from inverse-normal circRNA model" else "circRNA abundance: rank-based inverse-normal score used in the QTL model" } else if (display_type=="TPM") "log10(TPM + 1) from matched RNA samples; p and beta from inverse-normal expression model" else "Expression: per-gene rank-based inverse-normal transformation across source-matrix samples"
+    caption <- if (read_mode) { if (display_type=="TPM") if (splicing_mode) "log10(junction RPM + 1) from matched RNA samples; p and beta from inverse-normal junction model" else "log10(BSJ RPM + 1) from matched RNA samples; p and beta from inverse-normal circRNA model" else if (splicing_mode) "Splice junction expression: rank-based inverse-normal score used in the QTL model" else "circRNA abundance: rank-based inverse-normal score used in the QTL model" } else if (display_type=="TPM") "log10(TPM + 1) from matched RNA samples; p and beta from inverse-normal expression model" else "Expression: per-gene rank-based inverse-normal transformation across source-matrix samples"
     mtext(caption,side=1,line=7.2,cex=.58)
     n_cat <- n_cat+1L
   }
