@@ -29,6 +29,24 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
   if (ncol(pairs)<2) stop("Pairs file must have phenotype and SNP columns")
   setnames(pairs, names(pairs)[1:2], c("phenotype_id","snpid"))
 
+  if (!nrow(pairs)) { message("No pairs to plot"); quit(save="no", status=0) }
+  # Use the covariate-adjusted interaction statistics from the QTL scan.
+  mode <- if (Sys.getenv("STMN2_ADJUST_DIAGNOSIS", "1") == "0") "interaction_results_filtered_no_diagnosis" else "interaction_results_filtered"
+  default_result <- file.path(dirname(psi_file), mode, paste0(tissue, "_sQTL.full_annotated.txt"))
+  result_file <- Sys.getenv("STMN2_RESULTS_FILE", default_result)
+  if (!file.exists(result_file)) stop("Missing interaction results: ", result_file)
+  required <- c("geneid", "snpid", "beta", "p-value")
+  header <- names(fread(result_file, nrows=0))
+  if (!all(required %in% header)) stop("Interaction results require geneid, snpid, beta, p-value")
+  results <- fread(result_file, select=required, colClasses=list(character=c("geneid", "snpid")))
+  if (anyDuplicated(results[,.(geneid,snpid)])) stop("Duplicate phenotype/SNP pairs in interaction results")
+  result_indices <- match(paste(pairs$phenotype_id,pairs$snpid,sep="\t"), paste(results$geneid,results$snpid,sep="\t"))
+  if (anyNA(result_indices)) stop("Some plotted pairs are missing from interaction results")
+  stats <- results[result_indices]
+  pv <- suppressWarnings(as.numeric(stats[["p-value"]])); beta <- suppressWarnings(as.numeric(stats[["beta"]]))
+  if (any(!is.finite(pv) | pv < 0 | pv > 1 | !is.finite(beta))) stop("Invalid interaction p-value or beta")
+  rm(results)
+
   # GENCODE v49 gene-body overlaps for the selected event intervals.
   # Report all annotated gene names on either strand; the event need not be
   # annotated as a transcript itself. chr-prefixed and unprefixed names match.
@@ -134,6 +152,8 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
         legend("topright",inset=c(-.34,.2),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
         mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.5)
       }
+      # Beta is for the PLINK-counted allele and remains on the model's fraction scale.
+      legend("topright", legend=c(paste0("Interaction p = ",format.pval(pv[i],digits=3,eps=0)), paste0("Beta = ",formatC(beta[i],digits=3,format="g")," (counted ",a$counted[1],")")), bty="n", cex=.68)
       made<-made+1L
     }
     dev.off(); message(style," plots: ",made,"; ",file)
