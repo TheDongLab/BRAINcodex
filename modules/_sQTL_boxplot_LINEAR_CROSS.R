@@ -23,11 +23,13 @@ stmn2_select_pairs <- function(pairs, result_file, phenotype_col, output_dir, ti
   r[, .abs_beta := abs(beta)]
   data.table::setorder(r,-.abs_beta,`p-value`,event_id,snp_id)
   r[, .abs_beta := NULL]
-  r <- head(r,30L)
+  allowed <- paste(pairs[[phenotype_col]], pairs[["snpid"]], sep="\t")
+  r <- r[paste(event_id, snp_id, sep="\t") %in% allowed]
+  if (identical(Sys.getenv("STMN2_PLOT_SET", "top30"), "top30")) r <- head(r, 30L)
   key <- paste(pairs[[phenotype_col]],pairs[['snpid']],sep='\t'); ix <- match(paste(r$event_id,r$snp_id,sep='\t'),key)
   if(anyNA(ix)) stop('Top FDR-significant pairs absent from provided pairs file: use the complete top_for_boxplot.txt')
   pairs <- pairs[ix]; pairs[, `:=`(.interaction_beta=r$beta,.interaction_p=r[['p-value']],.interaction_FDR=r$FDR)]
-  data.table::fwrite(r,file.path(output_dir,paste0(tissue,'_STMN2_selected_pairs_by_beta.tsv')),sep='\t')
+  data.table::fwrite(r,file.path(output_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_selected_pairs_by_beta.tsv')),sep='\t')
   pairs
 }
 stmn2_pathology <- function(scores, sample_ids, tissue, expr_file, experiment) {
@@ -57,16 +59,16 @@ stmn2_extra_page <- function(y, genotype, read_counts, path, sample_ids, event, 
   v<-list(list('Additive',c('Ref/Ref','Het','Hom Alt')[genotype+1],c('Ref/Ref','Het','Hom Alt')),list('Dominant Alt',ifelse(genotype==0,'Ref/Ref','Any Alt'),c('Ref/Ref','Any Alt')),list('Recessive Alt',ifelse(genotype==2,'Hom Alt','Non-Hom Alt'),c('Non-Hom Alt','Hom Alt')))
   for(a in v) {panel(a[[2]],a[[3]],a[[1]],ok); panel(group,c('Absent/Sparse','Moderate/Frequent'),'Neuronal pTDP-43',ok&!is.na(group))}
   mtext(paste0(event,' | ',snp,' | Interaction p = ',format.pval(pv,digits=3,eps=0),' | Beta = ',formatC(beta,digits=3,format='g'),' (counted ',counted,')'),outer=TRUE,line=1,cex=.8)
-  if(collect) { o<-data.table::data.table(donor=sample_ids,event_id=event,snpid=snp,phenotype=y,alt_genotype=genotype,cryptic_reads=read_counts,pathology=path$category,pathology_group=group,pathology_match=path$match_type,plotted=ok); data.table::fwrite(o,file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv')),sep='\t',append=file.exists(file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv'))),col.names=!file.exists(file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv'))),na='NA') }
+  if(collect) { o<-data.table::data.table(donor=sample_ids,event_id=event,snpid=snp,phenotype=y,alt_genotype=genotype,cryptic_reads=read_counts,pathology=path$category,pathology_group=group,pathology_match=path$match_type,plotted=ok); data.table::fwrite(o,file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv')),sep='\t',append=file.exists(file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv'))),col.names=!file.exists(file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv'))),na='NA') }
 }
 
 stmn2_write_group_summary <- function(out_dir,tissue) {
-  f <- file.path(out_dir,paste0(tissue,"_STMN2_plot_sample_summary.tsv")); if(!file.exists(f)) return(invisible(NULL))
+  f <- file.path(out_dir,paste0(tissue,"_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"),"_plot_sample_summary.tsv")); if(!file.exists(f)) return(invisible(NULL))
   d <- data.table::fread(f); d <- d[plotted==TRUE]
   if (!nrow(d)) return(invisible(NULL))
   d[, cryptic_group := ifelse(cryptic_reads >= 2,"at least 2","fewer than 2")]
   v <- d[,.(n=.N,phenotype_mean=mean(phenotype),phenotype_median=median(phenotype)),by=.(event_id,snpid,alt_genotype,cryptic_group,pathology,pathology_group,pathology_match)]
-  data.table::fwrite(v,file.path(out_dir,paste0(tissue,"_STMN2_plot_group_summary.tsv")),sep="\t",na="NA")
+  data.table::fwrite(v,file.path(out_dir,paste0(tissue,"_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"),"_plot_group_summary.tsv")),sep="\t",na="NA")
 }
 
 args <- commandArgs(TRUE)
@@ -92,7 +94,7 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
   rank_file <- Sys.getenv("STMN2_RESULTS_FILE", file.path(out_dir,paste0(tissue,"_sQTL.full_annotated.txt")))
   pairs <- stmn2_select_pairs(pairs,rank_file,"phenotype_id",out_dir,tissue)
   if (!nrow(pairs)) { message("No FDR-significant pairs"); quit(save="no",status=0) }
-  unlink(file.path(out_dir,paste0(tissue,"_STMN2_plot_sample_summary.tsv")))
+  unlink(file.path(out_dir,paste0(tissue,"_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"),"_plot_sample_summary.tsv")))
 
   # Use the covariate-adjusted interaction statistics from the QTL scan.
   mode <- if (Sys.getenv("STMN2_ADJUST_DIAGNOSIS", "1") == "0") "interaction_results_filtered_no_diagnosis" else "interaction_results_filtered"
@@ -184,7 +186,7 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
   alleles <- merge(loc[,.(snpid,chr_key,pos_key)],alleles[,.(chr_key=chr,pos_key=pos,ref,alt,counted)],by=c("chr_key","pos_key"),all.x=TRUE)
   setindexv(geno,"snpid"); setindexv(pheno,"phenotype_id"); setindexv(alleles,"snpid")
   for (style in c("interaction","genotype_category")) {
-    file <- file.path(out_dir,paste0(tissue,"_STMN2_",style,"_plots.pdf")); pdf(file,width=9,height=7); made <- 0L
+    file <- file.path(out_dir,paste0(tissue,"_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"),"_",style,"_plots.pdf")); pdf(file,width=9,height=7); made <- 0L
     for (i in seq_len(nrow(pairs))) {
       event <- as.character(pairs$phenotype_id[i]); snp <- as.character(pairs$snpid[i])
       pr <- pheno[list(event),on="phenotype_id",nomatch=NULL]; gr <- geno[list(snp),on="snpid",nomatch=NULL]; a <- alleles[list(snp),on="snpid",nomatch=NULL]
