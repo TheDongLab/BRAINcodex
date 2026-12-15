@@ -408,8 +408,8 @@ for (t in unique(summ$tissue)) {
   par(mar = c(4.5, 11, 3, 1), oma = c(7.5, 0, 0, 0))
   y <- seq_len(nrow(s))
   plot(s$c_index_mean, y, xlim = range(c(0.4, 1, s$c_index_mean - s$c_index_sd, s$c_index_mean + s$c_index_sd), na.rm = TRUE),
-       yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", "#487895"), xlab = "Out-of-fold ordinal C-index (mean +/- SD across repeats)", ylab = "")
-  segments(s$c_index_mean - s$c_index_sd, y, s$c_index_mean + s$c_index_sd, y, col = ifelse(s$n_ce == 0, "grey50", "#487895"))
+       yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", if (OUTCOME == "binary") "#7b4ea3" else "#487895"), xlab = "Out-of-fold ordinal C-index (mean +/- SD across repeats)", ylab = "")
+  segments(s$c_index_mean - s$c_index_sd, y, s$c_index_mean + s$c_index_sd, y, col = ifelse(s$n_ce == 0, "grey50", if (OUTCOME == "binary") "#7b4ea3" else "#487895"))
   axis(2, at = y, labels = s$subset, las = 1, cex.axis = .8)
   abline(v = .5, lty = 2); abline(v = nest, col = "#c44e52", lty = 3)
   title(paste0(t, " | ", CELL, " pTDP-43 (", OUTCOME, ") | n=", availability$complete_panel[availability$tissue == t], " subjects"), cex.main = .9)
