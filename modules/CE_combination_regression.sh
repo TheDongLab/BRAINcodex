@@ -26,17 +26,19 @@ export MIN_NONZERO="${MIN_NONZERO:-10}"                # subjects with a nonzero
 export MIN_JUNCTION_READS="${MIN_JUNCTION_READS:-5}"
 export PATHOLOGY_MATCHES="${PATHOLOGY_MATCHES:-exact_sample,subject_tissue_different_specimen}"
 export CV_FOLDS="${CV_FOLDS:-5}"
-export CV_REPEATS="${CV_REPEATS:-20}"
+export CV_REPEATS="${CV_REPEATS:-100}"
 export INNER_FOLDS="${INNER_FOLDS:-5}"
 export SEED="${SEED:-43}"
 export MIN_SUBJECTS="${MIN_SUBJECTS:-20}"
+export ALS_ONLY="${ALS_ONLY:-no}"                      # yes = keep only subjects whose subject_group indicates ALS
+export SUBJECT_GROUP_FILE="${SUBJECT_GROUP_FILE:-$TARGET_ROOT/QTL/covariates.tsv}"   # externalsampleid + subject_group
 export COVARIATE_FILE="${COVARIATE_FILE:-}"            # TSV: subject_id + covariate columns
 export COVARIATES="${COVARIATES:-}"                    # comma-separated column names, e.g. age,sex
 
 [[ -r "$ZSCORES" ]] || { echo "Missing input: $ZSCORES (run tdp43_cryptic_splicing_events.sh first)" >&2; exit 1; }
 mkdir -p "$CE_MODEL_OUTDIR"
 echo "Input: $ZSCORES"
-echo "Output: $CE_MODEL_OUTDIR | pathology=$PATHOLOGY outcome=$OUTCOME feature=$FEATURE folds=$CV_FOLDS repeats=$CV_REPEATS"
+echo "Output: $CE_MODEL_OUTDIR | pathology=$PATHOLOGY outcome=$OUTCOME als_only=$ALS_ONLY feature=$FEATURE folds=$CV_FOLDS repeats=$CV_REPEATS"
 
 Rscript - <<'RSCRIPT'
 # Which combination of TDP-43 cryptic exons (UNC13A, STMN2, SYNJ2, PHF2) best
@@ -74,7 +76,7 @@ Rscript - <<'RSCRIPT'
 #     or 0/1 cryptic junction detected
 #   MIN_NONZERO (10): subjects with a nonzero fraction a CE needs to enter a tissue's panel
 #   MIN_JUNCTION_READS (5); PATHOLOGY_MATCHES (exact_sample,subject_tissue_different_specimen)
-#   CV_FOLDS (5); CV_REPEATS (20); INNER_FOLDS (5); SEED (43); MIN_SUBJECTS (20)
+#   CV_FOLDS (5); CV_REPEATS (100); INNER_FOLDS (5); SEED (43); MIN_SUBJECTS (20)
 #   COVARIATE_FILE: TSV with subject_id + columns; COVARIATES: comma-separated column names
 
 suppressPackageStartupMessages(library(MASS))
@@ -88,12 +90,14 @@ OUTCOME   <- env("OUTCOME", "ordinal4")
 MIN_DEPTH <- as.integer(env("MIN_JUNCTION_READS", "5"))
 MATCHES   <- strsplit(env("PATHOLOGY_MATCHES", "exact_sample,subject_tissue_different_specimen"), ",")[[1]]
 K         <- as.integer(env("CV_FOLDS", "5"))
-REPEATS   <- as.integer(env("CV_REPEATS", "20"))
+REPEATS   <- as.integer(env("CV_REPEATS", "100"))
 INNER_K   <- as.integer(env("INNER_FOLDS", "5"))
 SEED      <- as.integer(env("SEED", "43"))
 MIN_N     <- as.integer(env("MIN_SUBJECTS", "20"))
 FEATURE   <- env("FEATURE", "fraction")
 MIN_NZ    <- as.integer(env("MIN_NONZERO", "10"))
+ALS_ONLY  <- tolower(env("ALS_ONLY", "no")) %in% c("yes", "true", "1")
+GROUP_FILE <- env("SUBJECT_GROUP_FILE", file.path(dirname(OUTDIR), "covariates.tsv"))
 COVFILE   <- env("COVARIATE_FILE", "")
 COVS      <- Filter(nzchar, trimws(strsplit(env("COVARIATES", ""), ",")[[1]]))
 dir.create(RESDIR, showWarnings = FALSE, recursive = TRUE)
@@ -129,6 +133,20 @@ key <- paste(x$tissue, x$subject_id, sep = "\t")
 o <- order(key, -x$complete, -x$total_depth, x$sample)
 x <- x[o, , drop = FALSE]; x <- x[!duplicated(key[o]), , drop = FALSE]
 
+# Optional ALS-only analysis. ALS = subject_group mentioning "ALS" as a word or "Amyotrophic Lateral Sclerosis",
+# any capitalization. Controls, other neurological disorders and presymptomatic carriers ("Pre-fALS") are dropped.
+if (ALS_ONLY) {
+  sg <- read.delim(GROUP_FILE, stringsAsFactors = FALSE, check.names = FALSE, quote = "")
+  if (!all(c("externalsampleid", "subject_group") %in% names(sg))) stop("SUBJECT_GROUP_FILE needs externalsampleid and subject_group columns")
+  normk <- function(v) gsub("_", "-", toupper(trimws(as.character(v))))
+  als <- grepl("(^|[^a-z])als([^a-z]|$)|amyotrophic lateral sclerosis", tolower(sg$subject_group))
+  lab <- tapply(als, normk(sg$externalsampleid), function(v) if (length(unique(v)) == 1) v[1] else NA)
+  x$is_als <- unname(lab[normk(x$sample)])
+  message("ALS_ONLY: keeping ", sum(x$is_als %in% TRUE), " ALS subjects; dropping ", sum(x$is_als %in% FALSE),
+          " non-ALS and ", sum(is.na(x$is_als)), " with no or conflicting subject_group")
+  x <- x[x$is_als %in% TRUE, , drop = FALSE]
+}
+
 lev4 <- c("Absent", "Sparse", "Moderate", "Frequent")
 recode <- switch(OUTCOME,
   ordinal4 = setNames(lev4, lev4),
@@ -140,12 +158,27 @@ levs_all <- unique(unname(recode))
 x$y <- factor(recode[x$path], levels = levs_all, ordered = TRUE)
 
 if (nzchar(COVFILE)) {
-  cv <- read.delim(COVFILE, stringsAsFactors = TRUE, check.names = FALSE)
-  if (!"subject_id" %in% names(cv)) stop("COVARIATE_FILE needs a subject_id column")
+  # Matched per RNA sample (externalsampleid) when the file has it, otherwise per subject (subject_id).
+  cv <- read.delim(COVFILE, stringsAsFactors = FALSE, check.names = FALSE, quote = "",
+                   na.strings = c("", "NA", "NaN", "Unknown", "unknown", "Not Applicable/NaN"))
   miss <- setdiff(COVS, names(cv)); if (length(miss)) stop("Covariates not in COVARIATE_FILE: ", paste(miss, collapse = ", "))
-  cv$subject_id <- toupper(trimws(as.character(cv$subject_id)))
-  if (anyDuplicated(cv$subject_id)) stop("COVARIATE_FILE has duplicate subject_id")
-  x <- merge(x, cv[c("subject_id", COVS)], by = "subject_id", all.x = TRUE)
+  key_col <- if ("externalsampleid" %in% names(cv)) "externalsampleid" else if ("subject_id" %in% names(cv)) "subject_id" else
+    stop("COVARIATE_FILE needs an externalsampleid or subject_id column")
+  norm <- function(v) gsub("_", "-", toupper(trimws(as.character(v))))
+  cv$.key <- norm(cv[[key_col]]); cv <- unique(cv[c(".key", COVS)])
+  # Duplicate rows that disagree: numeric values are averaged, categorical values become NA.
+  dupk <- unique(cv$.key[duplicated(cv$.key)])
+  if (length(dupk)) message("COVARIATE_FILE: ", length(dupk), " ", key_col, " values have conflicting rows; numeric averaged, categorical set to NA")
+  cv <- do.call(rbind, lapply(split(cv, cv$.key), function(g) {
+    if (nrow(g) == 1) return(g)
+    out <- g[1, , drop = FALSE]
+    for (cc in COVS) { v <- unique(na.omit(g[[cc]]))
+      out[[cc]] <- if (length(v) <= 1) (if (length(v)) v else NA) else if (is.numeric(v)) mean(v) else NA }
+    out }))
+  for (cc in COVS) if (is.character(cv[[cc]])) cv[[cc]] <- factor(cv[[cc]])
+  x$.key <- norm(if (key_col == "externalsampleid") x$sample else x$subject_id)
+  x <- merge(x, cv, by = ".key", all.x = TRUE)
+  for (cc in COVS) message("Covariate ", cc, ": missing for ", sum(is.na(x[[cc]])), " of ", nrow(x), " subjects")
 } else if (length(COVS)) stop("COVARIATES given without COVARIATE_FILE")
 x$covs_ok <- if (length(COVS)) complete.cases(x[COVS]) else TRUE
 
@@ -386,8 +419,8 @@ for (t in unique(summ$tissue)) {
     paste0("Dot = mean over ", REPEATS, " repeats of ", K, "-fold cross-validation (scored only on held-out subjects); bar = +/- 1 SD across repeats (fold-split variability, not a full CI)."),
     "Black dashed line = 0.5, chance. The null sits slightly below 0.5, a known cross-validation artifact.",
     paste0("Red dotted line = ", sprintf("%.3f", nest), ", nested-CV estimate: an inner CV picks the combination using training subjects only, then it is scored on the held-out fold;"),
-    paste0("  this is the unbiased accuracy of 'choose the best combination'. Chosen: ", paste0(fq$chosen, " ", round(100 * fq$fraction), "%", collapse = ", "), "."))
-  mtext(notes, side = 1, outer = TRUE, line = seq(0.2, by = 1, length.out = length(notes)), adj = 0, cex = .55, col = "grey25")
+    paste0("  this is the unbiased accuracy of 'choose the best combination'. Nested CV picked: ", paste0(fq$chosen, " ", round(100 * fq$fraction), "%", collapse = ", "), "."))
+  mtext(notes, side = 1, outer = TRUE, line = seq(0.2, by = 1, length.out = length(notes)), at = 0.03, adj = 0, cex = .55, col = "grey25")
   dev.off()
 }
 message("Results: ", RESDIR)
