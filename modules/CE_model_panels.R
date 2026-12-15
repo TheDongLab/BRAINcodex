@@ -38,7 +38,10 @@ panel <- function(x, t, main, pc = "#487895") {
   plot(s$c_index_mean, y, xlim = c(0, 1), ylim = c(.5, nrow(s) + .5), yaxt = "n", pch = 19, cex = .8,
        col = ifelse(isnull, "grey50", pc), xlab = "CV C-index (mean +/- SD)", ylab = "")
   segments(pmax(lo, 0), y, pmin(hi, 1), y, col = ifelse(isnull, "grey50", pc))
-  axis(2, at = y, labels = sub("^null.*", "null", s$subset), las = 1, cex.axis = .7)
+  top <- if (nrow(fq)) fq$chosen[1] else ""   # most-picked combination in nested CV, shown in bold
+  axis(2, at = y, labels = FALSE)
+  mtext(sub("^null.*", "null", s$subset), side = 2, at = y, line = 1, las = 1, adj = 1, cex = .7 * par("cex"),
+        font = ifelse(s$subset == top, 2, 1))
   abline(v = .5, lty = 2); if (length(nest)) abline(v = nest, col = "#c44e52", lty = 3, lwd = 1.5)
   n <- if (!is.null(sz) && nrow(sz)) sz$complete_panel[1] else NA
   st <- if (!is.null(sz) && nrow(sz)) sz$status[1] else ""
@@ -64,7 +67,7 @@ for (P in c("neuronal", "glial")) for (t in tissues) {
   }
   mtext(paste0(t, " | ", P, " pTDP-43"), outer = TRUE, line = 1, font = 2, cex = 1.1)
   mtext(row_lab, side = 2, outer = TRUE, at = c(.75, .25), line = .8, font = 2, cex = .85)
-  mtext("Blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons); black dashed = 0.5 (chance); red dotted = nested-CV estimate",
+  mtext("Bold label = combination picked most often by nested CV; blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons); black dashed = 0.5 (chance); red dotted = nested-CV estimate",
         side = 1, outer = TRUE, line = .3, cex = .7)
   dev.off(); message("Wrote ", f)
 }
