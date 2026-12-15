@@ -3,9 +3,9 @@
 #SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/CE_combination_regression.out
 #SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/CE_combination_regression.err
 #SBATCH --partition=day
-#SBATCH --time=9:30:00
+#SBATCH --time=2:30:00
 #SBATCH --cpus-per-task=1
-#SBATCH --mem=64G
+#SBATCH --mem=8G
 
 # Which combination of TDP-43 cryptic exons best explains ordinal pTDP-43 pathology?
 # Run after tdp43_cryptic_splicing_events.sh (needs its tdp43_lof_zscores.tsv).
@@ -21,6 +21,8 @@ export ZSCORES="${ZSCORES:-$OUTDIR/tdp43_lof_zscores.tsv}"
 export CE_MODEL_OUTDIR="${CE_MODEL_OUTDIR:-$OUTDIR/ce_combination_model}"
 export PATHOLOGY="${PATHOLOGY:-neuronal}"              # neuronal | glial
 export OUTCOME="${OUTCOME:-ordinal4}"                  # ordinal4 | ordinal3 | binary
+export FEATURE="${FEATURE:-fraction}"                 # fraction | asinsqrt | detected
+export MIN_NONZERO="${MIN_NONZERO:-10}"                # subjects with a nonzero fraction a CE needs to be modeled (10 excludes UNC13A)
 export MIN_JUNCTION_READS="${MIN_JUNCTION_READS:-5}"
 export PATHOLOGY_MATCHES="${PATHOLOGY_MATCHES:-exact_sample,subject_tissue_different_specimen}"
 export CV_FOLDS="${CV_FOLDS:-5}"
@@ -34,7 +36,7 @@ export COVARIATES="${COVARIATES:-}"                    # comma-separated column 
 [[ -r "$ZSCORES" ]] || { echo "Missing input: $ZSCORES (run tdp43_cryptic_splicing_events.sh first)" >&2; exit 1; }
 mkdir -p "$CE_MODEL_OUTDIR"
 echo "Input: $ZSCORES"
-echo "Output: $CE_MODEL_OUTDIR | pathology=$PATHOLOGY outcome=$OUTCOME folds=$CV_FOLDS repeats=$CV_REPEATS"
+echo "Output: $CE_MODEL_OUTDIR | pathology=$PATHOLOGY outcome=$OUTCOME feature=$FEATURE folds=$CV_FOLDS repeats=$CV_REPEATS"
 
 Rscript - <<'RSCRIPT'
 # Which combination of TDP-43 cryptic exons (UNC13A, STMN2, SYNJ2, PHF2) best
@@ -43,10 +45,15 @@ Rscript - <<'RSCRIPT'
 # Model:   pTDP-43 (Absent < Sparse < Moderate < Frequent)
 #            ~ b1*z_unc13a + b2*z_stmn2 + b3*z_synj2 + b4*z_phf2 [+ covariates]
 #          proportional-odds logistic regression (MASS::polr); for a binary outcome, glm(binomial).
-# Input:   tdp43_lof_zscores.tsv from tdp43_cryptic_splicing_events.sh
+#          z = the cryptic junction fraction, standardized across the tissue's analysis subjects
+#          (1 unit = 1 SD). The pipeline's pTDP-43-absent z-scores are not used: in most tissues
+#          every Absent subject has fraction 0, so their SD is 0 and those z-scores are undefined.
+# Input:   tdp43_lof_zscores.tsv from tdp43_cryptic_splicing_events.sh (its *_cryptic_fraction columns)
 # Protocol (per tissue, one sample per subject):
-#   1. Analysis set = subjects with valid pathology AND all four CEs measurable
-#      (depth >= MIN_JUNCTION_READS). All 15 subsets use the same subjects and folds.
+#   1. Panel = CEs with a nonzero fraction in at least MIN_NONZERO subjects in that tissue;
+#      a CE that is almost never detected cannot be estimated and is left out.
+#      Analysis set = subjects with valid pathology AND every panel CE measurable
+#      (depth >= MIN_JUNCTION_READS). All subsets of the panel use the same subjects and folds.
 #   2. Repeated stratified K-fold CV: out-of-fold predictions for every subset
 #      plus a null model, scored by ordinal C-index, Spearman, accuracy,
 #      balanced accuracy, log loss and Absent-vs-any AUC.
@@ -57,13 +64,15 @@ Rscript - <<'RSCRIPT'
 #      subject with sum(beta_j * z_j) from the best subset.
 #   5. Closed-form check: beta* = solve(R_xx, r_xy) from Pearson correlations, with VIFs.
 #
-# The z-scores are a linear transform of the cryptic fractions (Absent-reference mean/SD).
-# An unpenalized model with an intercept gives the same predictions after such a transform,
-# so reusing the cohort-level z inside CV does not leak outcome information.
+# Standardizing is a linear transform. An unpenalized model with an intercept gives the same
+# predictions after such a transform, so standardizing on all subjects does not leak into CV.
 #
 # Environment options (defaults in parentheses):
 #   OUTDIR, ZSCORES (OUTDIR/tdp43_lof_zscores.tsv), CE_MODEL_OUTDIR (OUTDIR/ce_combination_model)
 #   PATHOLOGY neuronal|glial (neuronal); OUTCOME ordinal4|ordinal3|binary (ordinal4)
+#   FEATURE fraction|asinsqrt|detected (fraction): raw fraction, arcsine-square-root fraction,
+#     or 0/1 cryptic junction detected
+#   MIN_NONZERO (10): subjects with a nonzero fraction a CE needs to enter a tissue's panel
 #   MIN_JUNCTION_READS (5); PATHOLOGY_MATCHES (exact_sample,subject_tissue_different_specimen)
 #   CV_FOLDS (5); CV_REPEATS (20); INNER_FOLDS (5); SEED (43); MIN_SUBJECTS (20)
 #   COVARIATE_FILE: TSV with subject_id + columns; COVARIATES: comma-separated column names
@@ -83,24 +92,29 @@ REPEATS   <- as.integer(env("CV_REPEATS", "20"))
 INNER_K   <- as.integer(env("INNER_FOLDS", "5"))
 SEED      <- as.integer(env("SEED", "43"))
 MIN_N     <- as.integer(env("MIN_SUBJECTS", "20"))
+FEATURE   <- env("FEATURE", "fraction")
+MIN_NZ    <- as.integer(env("MIN_NONZERO", "10"))
 COVFILE   <- env("COVARIATE_FILE", "")
 COVS      <- Filter(nzchar, trimws(strsplit(env("COVARIATES", ""), ",")[[1]]))
 dir.create(RESDIR, showWarnings = FALSE, recursive = TRUE)
 
 genes <- c("unc13a", "stmn2", "synj2", "phf2")
 if (!CELL %in% c("neuronal", "glial")) stop("PATHOLOGY must be neuronal or glial")
+if (!FEATURE %in% c("fraction", "asinsqrt", "detected")) stop("FEATURE must be fraction, asinsqrt or detected")
 
 # ---------------------------------------------------------------- data
 x <- read.delim(INFILE, stringsAsFactors = FALSE, check.names = FALSE, na.strings = c("", "NA"))
 need <- c("dataset", "tissue", "sample", "subject_id", "pathology_match", paste0("tdp43_", CELL),
-          paste0(genes, "_junction_depth"), paste0(genes, "_z"))
+          paste0(genes, "_junction_depth"), paste0(genes, "_cryptic_fraction"))
 miss <- setdiff(need, names(x)); if (length(miss)) stop("Missing columns: ", paste(miss, collapse = ", "))
 x <- x[x$dataset == "target_ALS", , drop = FALSE]
 x$path <- x[[paste0("tdp43_", CELL)]]
 x <- x[!is.na(x$path) & !is.na(x$subject_id) & x$pathology_match %in% MATCHES, , drop = FALSE]
 for (g in genes) {
-  d <- x[[paste0(g, "_junction_depth")]]; z <- x[[paste0(g, "_z")]]
-  x[[g]] <- ifelse(!is.na(d) & d >= MIN_DEPTH, z, NA_real_)
+  d <- x[[paste0(g, "_junction_depth")]]; f <- x[[paste0(g, "_cryptic_fraction")]]
+  f <- ifelse(!is.na(d) & d >= MIN_DEPTH & !is.na(f), f, NA_real_)
+  x[[paste0(g, "_fraction")]] <- f
+  x[[g]] <- switch(FEATURE, fraction = f, asinsqrt = asin(sqrt(f)), detected = as.numeric(f > 0))
 }
 x$complete <- rowSums(is.na(x[genes])) == 0
 x$total_depth <- rowSums(x[paste0(genes, "_junction_depth")], na.rm = TRUE)
@@ -138,12 +152,14 @@ x$covs_ok <- if (length(COVS)) complete.cases(x[COVS]) else TRUE
 write_tsv <- function(df, name) write.table(df, file.path(RESDIR, name), sep = "\t", quote = FALSE, row.names = FALSE, na = "")
 
 # ---------------------------------------------------------------- models
-subsets <- c(list(character(0)), unlist(lapply(1:4, function(k) combn(genes, k, simplify = FALSE)), recursive = FALSE))
+make_subsets <- function(panel) c(list(character(0)), unlist(lapply(seq_along(panel), function(k) combn(panel, k, simplify = FALSE)), recursive = FALSE))
 subset_name <- function(s) if (length(s)) paste(toupper(s), collapse = "+") else if (length(COVS)) "null(covariates)" else "null"
 
 fit_model <- function(train, feats, hess = FALSE) {
   train$y <- droplevels(train$y)
   if (nlevels(train$y) < 2) return(NULL)
+  # A sparse CE can be all zero in a training split; it carries no information there, so drop it.
+  feats <- feats[vapply(feats, function(g) length(unique(train[[g]])) > 1, logical(1))]
   rhs <- c(feats, COVS)
   if (!length(rhs)) {
     p <- prop.table(table(train$y)); return(structure(list(p = setNames(as.numeric(p), names(p))), class = "freq"))
@@ -212,29 +228,39 @@ oof <- function(d, feats, folds) {
 
 # ---------------------------------------------------------------- per tissue
 availability <- list(); cv_rows <- list(); nested_rows <- list(); choice_rows <- list()
-fit_rows <- list(); closed_rows <- list(); score_rows <- list(); summary_rows <- list()
+fit_rows <- list(); closed_rows <- list(); score_rows <- list(); summary_rows <- list(); analysis_sets <- list()
 
 for (tissue in sort(unique(x$tissue))) {
-  t_all <- x[x$tissue == tissue, , drop = FALSE]
-  d <- t_all[t_all$complete & t_all$covs_ok, , drop = FALSE]
+  t_all <- x[x$tissue == tissue & x$covs_ok, , drop = FALSE]
+  n_meas <- sapply(genes, function(g) sum(!is.na(t_all[[paste0(g, "_fraction")]])))
+  n_nz <- sapply(genes, function(g) sum(t_all[[paste0(g, "_fraction")]] > 0, na.rm = TRUE))
+  panel <- genes[n_nz >= MIN_NZ]
+  d <- if (length(panel)) t_all[rowSums(is.na(t_all[, panel, drop = FALSE])) == 0, , drop = FALSE] else t_all[0, ]
+  for (g in panel) { s <- sd(d[[g]]); d[[g]] <- if (is.finite(s) && s > 0) (d[[g]] - mean(d[[g]])) / s else 0 }
+  panel <- panel[vapply(panel, function(g) length(unique(d[[g]])) > 1, logical(1))]
   d$y <- factor(as.character(d$y), levels = levs_all[levs_all %in% as.character(d$y)], ordered = TRUE)
   counts <- table(d$y)
   p <- if (nrow(d)) as.numeric(counts) / nrow(d) else 0
   n_eff <- nrow(d) * (1 - sum(p^3))     # effective sample size for an ordinal outcome
-  n_par <- length(genes) + length(COVS)
-  availability[[tissue]] <- data.frame(tissue = tissue, pathology = CELL, outcome = OUTCOME,
+  n_par <- max(1, length(panel) + length(COVS))
+  availability[[tissue]] <- data.frame(tissue = tissue, pathology = CELL, outcome = OUTCOME, feature = FEATURE,
     subjects_with_pathology = nrow(t_all),
-    setNames(as.data.frame(t(sapply(genes, function(g) sum(!is.na(t_all[[g]]))))), paste0("n_", genes)),
-    complete_all4 = nrow(d),
+    setNames(as.data.frame(t(n_meas)), paste0("n_measured_", genes)),
+    setNames(as.data.frame(t(n_nz)), paste0("n_nonzero_", genes)),
+    panel = if (length(panel)) paste(toupper(panel), collapse = "+") else "none",
+    excluded_rare = paste(toupper(setdiff(genes, panel)), collapse = "+"),
+    complete_panel = nrow(d),
     categories = paste(names(counts), as.integer(counts), sep = ":", collapse = ", "),
     smallest_category = if (length(counts)) min(counts) else 0,
     effective_n = round(n_eff, 1), predictors_full_model = n_par,
     effective_n_per_predictor = round(n_eff / n_par, 1),
-    status = if (nrow(d) < MIN_N || nlevels(d$y) < 2) "skipped_insufficient"
+    status = if (!length(panel)) "skipped_no_detectable_CE"
+             else if (nrow(d) < MIN_N || nlevels(d$y) < 2) "skipped_insufficient"
              else if (n_eff / n_par < 10 || min(counts) < 5) "run_low_power" else "run",
     check.names = FALSE)
-  if (availability[[tissue]]$status == "skipped_insufficient") { message("Skipping ", tissue, ": n=", nrow(d)); next }
-  message(tissue, ": n=", nrow(d), " (", availability[[tissue]]$categories, ")")
+  if (startsWith(availability[[tissue]]$status, "skipped")) { message("Skipping ", tissue, ": ", availability[[tissue]]$status, " (n=", nrow(d), ")"); next }
+  message(tissue, ": n=", nrow(d), " panel=", availability[[tissue]]$panel, " (", availability[[tissue]]$categories, ")")
+  subsets <- make_subsets(panel); analysis_sets[[tissue]] <- d
 
   kk <- min(K, min(counts)); kin <- min(INNER_K, max(2, floor(min(counts) * (kk - 1) / kk)))
   set.seed(SEED)
@@ -269,15 +295,16 @@ for (tissue in sort(unique(x$tissue))) {
   }
 
   # Closed-form standardized betas from Pearson correlations (whiteboard version: beta* = R_xx^-1 r_xy)
-  Z <- as.matrix(d[genes]); yi <- as.integer(d$y)
+  Z <- as.matrix(d[panel]); yi <- as.integer(d$y)
   Rxx <- cor(Z); rxy <- cor(Z, yi)[, 1]
-  bstar <- tryCatch(solve(Rxx, rxy), error = function(e) rep(NA_real_, length(genes)))
-  vif <- tryCatch(diag(solve(Rxx)), error = function(e) rep(NA_real_, length(genes)))
-  R2 <- sum(rxy * bstar); dfree <- nrow(d) - length(genes) - 1
+  bstar <- tryCatch(solve(Rxx, rxy), error = function(e) rep(NA_real_, length(panel)))
+  vif <- tryCatch(diag(solve(Rxx)), error = function(e) rep(NA_real_, length(panel)))
+  R2 <- sum(rxy * bstar); dfree <- nrow(d) - length(panel) - 1
   se <- sqrt(pmax(0, (1 - R2) / dfree * vif))
-  closed_rows[[tissue]] <- data.frame(tissue = tissue, gene = toupper(genes), r_with_pathology = rxy, beta_std = bstar,
+  Rfull <- matrix(NA_real_, length(panel), length(genes), dimnames = list(panel, genes)); Rfull[, panel] <- Rxx
+  closed_rows[[tissue]] <- data.frame(tissue = tissue, gene = toupper(panel), r_with_pathology = rxy, beta_std = bstar,
     se = se, p_value = 2 * pt(-abs(bstar / se), dfree), vif = vif, model_r2 = R2, n = nrow(d),
-    setNames(as.data.frame(Rxx), paste0("r_", genes)), check.names = FALSE)
+    setNames(as.data.frame(Rfull), paste0("r_", genes)), check.names = FALSE)
 }
 
 bind <- function(l) if (length(l)) do.call(rbind, l) else data.frame()
@@ -319,14 +346,16 @@ write_tsv(freq[order(freq$tissue, -freq$fraction), ], "nested_cv_selection_frequ
 fits <- bind(fit_rows); write_tsv(fits, "full_data_fits_all_subsets.tsv")
 write_tsv(bind(closed_rows), "closed_form_betas_from_correlations.tsv")
 
-# Weighted burden for the best subset in each tissue: score = sum(beta_j * z_j)
+# Weighted burden for the best subset in each tissue: score = sum(beta_j * z_j),
+# z_j = the tissue-standardized feature used in the model
 for (t in unique(summ$tissue)) {
   best <- summ$subset[summ$tissue == t & summ$rank %in% 1][1]
   b <- fits[fits$tissue == t & fits$subset == best & tolower(fits$term) %in% genes, ]
-  d <- x[x$tissue == t & x$complete & x$covs_ok, , drop = FALSE]
+  d <- analysis_sets[[t]]
   sc <- as.vector(as.matrix(d[tolower(b$term)]) %*% b$beta)
   score_rows[[t]] <- data.frame(tissue = t, subject_id = d$subject_id, sample = d$sample, pathology = d$path,
-    best_subset = best, weights = paste(paste0(b$term, "=", signif(b$beta, 4)), collapse = ";"), weighted_ce_score = sc)
+    best_subset = best, weights = paste(paste0(b$term, "=", signif(b$beta, 4)), collapse = ";"),
+    d[paste0(genes, "_fraction")], weighted_ce_score = sc)
   summary_rows[[t]] <- data.frame(tissue = t, best_subset = best,
     cv_c_index = summ$c_index_mean[summ$tissue == t & summ$subset == best],
     null_c_index = summ$c_index_mean[summ$tissue == t & summ$n_ce == 0],
@@ -337,19 +366,28 @@ for (t in unique(summ$tissue)) {
 write_tsv(bind(score_rows), "weighted_ce_scores.tsv")
 write_tsv(bind(summary_rows), "best_subset_summary.tsv")
 
-# Figure: CV C-index per subset, with nested-CV estimate
+# Figure: CV C-index per subset, with nested-CV estimate and a footnote explaining the axes and lines
 for (t in unique(summ$tissue)) {
   s <- summ[summ$tissue == t, ]; s <- s[order(s$c_index_mean), ]
-  png(file.path(RESDIR, paste0(t, "_", CELL, "_cv_c_index.png")), width = 1500, height = 1100, res = 170)
-  par(mar = c(4.5, 11, 4, 1))
+  nest <- nsum$c_index_mean[nsum$tissue == t]
+  fq <- freq[freq$tissue == t, ]; fq <- fq[order(-fq$fraction), ]
+  png(file.path(RESDIR, paste0(t, "_", CELL, "_cv_c_index.png")), width = 1500, height = 1250, res = 170)
+  par(mar = c(4.5, 11, 3, 1), oma = c(6.5, 0, 0, 0))
   y <- seq_len(nrow(s))
   plot(s$c_index_mean, y, xlim = range(c(0.4, 1, s$c_index_mean - s$c_index_sd, s$c_index_mean + s$c_index_sd), na.rm = TRUE),
-       yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", "#487895"), xlab = "Out-of-fold ordinal C-index (mean ± SD across repeats)", ylab = "")
+       yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", "#487895"), xlab = "Out-of-fold ordinal C-index (mean +/- SD across repeats)", ylab = "")
   segments(s$c_index_mean - s$c_index_sd, y, s$c_index_mean + s$c_index_sd, y, col = ifelse(s$n_ce == 0, "grey50", "#487895"))
   axis(2, at = y, labels = s$subset, las = 1, cex.axis = .8)
-  abline(v = .5, lty = 2); abline(v = nsum$c_index_mean[nsum$tissue == t], col = "#c44e52", lty = 3)
-  title(paste0(t, " | ", CELL, " pTDP-43 (", OUTCOME, ") | n=", availability$complete_all4[availability$tissue == t],
-               "\nred dotted = nested-CV estimate for the selected subset"), cex.main = .9)
+  abline(v = .5, lty = 2); abline(v = nest, col = "#c44e52", lty = 3)
+  title(paste0(t, " | ", CELL, " pTDP-43 (", OUTCOME, ") | n=", availability$complete_panel[availability$tissue == t], " subjects"), cex.main = .9)
+  notes <- c(
+    paste0("Y axis: each cryptic-exon combination tested (proportional-odds model, ", CELL, " pTDP-43 ", OUTCOME, "); 'null' = no cryptic exons, guesses from category frequencies."),
+    paste0("X axis: ordinal C-index = fraction of subject pairs with different pathology grades that the model ranks in the right order (0.5 = chance, 1 = perfect)."),
+    paste0("Dot = mean over ", REPEATS, " repeats of ", K, "-fold cross-validation (scored only on held-out subjects); bar = +/- 1 SD across repeats (fold-split variability, not a full CI)."),
+    "Black dashed line = 0.5, chance. The null sits slightly below 0.5, a known cross-validation artifact.",
+    paste0("Red dotted line = ", sprintf("%.3f", nest), ", nested-CV estimate: an inner CV picks the combination using training subjects only, then it is scored on the held-out fold;"),
+    paste0("  this is the unbiased accuracy of 'choose the best combination'. Chosen: ", paste0(fq$chosen, " ", round(100 * fq$fraction), "%", collapse = ", "), "."))
+  mtext(notes, side = 1, outer = TRUE, line = seq(0.2, by = 1, length.out = length(notes)), adj = 0, cex = .55, col = "grey25")
   dev.off()
 }
 message("Results: ", RESDIR)
