@@ -404,8 +404,8 @@ for (t in unique(summ$tissue)) {
   s <- summ[summ$tissue == t, ]; s <- s[order(s$c_index_mean), ]
   nest <- nsum$c_index_mean[nsum$tissue == t]
   fq <- freq[freq$tissue == t, ]; fq <- fq[order(-fq$fraction), ]
-  png(file.path(RESDIR, paste0(t, "_", CELL, "_cv_c_index.png")), width = 1500, height = 1250, res = 170)
-  par(mar = c(4.5, 11, 3, 1), oma = c(6.5, 0, 0, 0))
+  png(file.path(RESDIR, paste0(t, "_", CELL, "_cv_c_index.png")), width = 1500, height = 1300, res = 170)
+  par(mar = c(4.5, 11, 3, 1), oma = c(7.5, 0, 0, 0))
   y <- seq_len(nrow(s))
   plot(s$c_index_mean, y, xlim = range(c(0.4, 1, s$c_index_mean - s$c_index_sd, s$c_index_mean + s$c_index_sd), na.rm = TRUE),
        yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", "#487895"), xlab = "Out-of-fold ordinal C-index (mean +/- SD across repeats)", ylab = "")
@@ -414,12 +414,16 @@ for (t in unique(summ$tissue)) {
   abline(v = .5, lty = 2); abline(v = nest, col = "#c44e52", lty = 3)
   title(paste0(t, " | ", CELL, " pTDP-43 (", OUTCOME, ") | n=", availability$complete_panel[availability$tissue == t], " subjects"), cex.main = .9)
   notes <- c(
-    paste0("Y axis: each cryptic-exon combination tested (proportional-odds model, ", CELL, " pTDP-43 ", OUTCOME, "); 'null' = no cryptic exons, guesses from category frequencies."),
+    paste0("Y axis: each cryptic-exon combination tested (", if (OUTCOME == "binary") "logistic regression" else "proportional-odds model", ", ", CELL, " pTDP-43 ", OUTCOME, "); ",
+           if (length(COVS)) paste0("every model also includes ", paste(COVS, collapse = ", "), "; 'null(covariates)' = covariates only, no cryptic exons.")
+           else "'null' = no cryptic exons, guesses from category frequencies."),
     paste0("X axis: ordinal C-index = fraction of subject pairs with different pathology grades that the model ranks in the right order (0.5 = chance, 1 = perfect)."),
     paste0("Dot = mean over ", REPEATS, " repeats of ", K, "-fold cross-validation (scored only on held-out subjects); bar = +/- 1 SD across repeats (fold-split variability, not a full CI)."),
-    "Black dashed line = 0.5, chance. The null sits slightly below 0.5, a known cross-validation artifact.",
+    if (length(COVS)) "Black dashed line = 0.5, chance. Judge each combination against the null(covariates) row, which shows what the covariates alone achieve."
+    else "Black dashed line = 0.5, chance. The null sits slightly below 0.5, a known cross-validation artifact.",
     paste0("Red dotted line = ", sprintf("%.3f", nest), ", nested-CV estimate: an inner CV picks the combination using training subjects only, then it is scored on the held-out fold;"),
-    paste0("  this is the unbiased accuracy of 'choose the best combination'. Nested CV picked: ", paste0(fq$chosen, " ", round(100 * fq$fraction), "%", collapse = ", "), "."))
+    "  this is the unbiased accuracy of 'choose the best combination'.",
+    paste0("  Nested CV picked: ", paste0(head(fq$chosen[fq$fraction >= .01], 5), " ", round(100 * head(fq$fraction[fq$fraction >= .01], 5)), "%", collapse = ", "), "."))
   mtext(notes, side = 1, outer = TRUE, line = seq(0.2, by = 1, length.out = length(notes)), at = 0.03, adj = 0, cex = .55, col = "grey25")
   dev.off()
 }
