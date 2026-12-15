@@ -3,9 +3,8 @@
 #SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/run_cQTL_%j.out
 #SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/run_cQTL_%j.err
 #SBATCH --time=5-24:00:00
-#SBATCH --cpus-per-task=4
+#SBATCH --cpus-per-task=1
 #SBATCH --mem=64G
-
 #SBATCH --partition=week
 
 set -euo pipefail
@@ -98,6 +97,22 @@ CIS_FILE="${OUTPUT_PREFIX}.cis.txt"
 FDR_THRESH=0.05
 TOP_N=1000000
 
+# Render existing significant results first as a top-30 set, then as all pairs.
+stmn2_render_plots() {
+    export STMN2_RESULTS_FILE="${OUTPUT_PREFIX}.full_annotated.txt"
+    [[ -s "$STMN2_RESULTS_FILE" && -s "${OUTPUT_PREFIX}.top_for_boxplot.txt" ]] || { echo "Missing existing STMN2 results or pair list" >&2; return 1; }
+    for STMN2_PLOT_SET in top30 all; do
+        export STMN2_PLOT_SET
+        echo "[STMN2] Rendering $STMN2_PLOT_SET"
+        Rscript "$PIPELINE/_cQTL_boxplot_LINEAR_CROSS.R" "${OUTPUT_PREFIX}.top_for_boxplot.txt" "$SNP_FILE" "$CIRC_FILE" "$COV_FILE" "$SNP_LOC" "$OUTDIR" "$TISSUE_DIR"
+    done
+}
+if [[ "${STMN2_PLOT_ONLY:-0}" == 1 ]]; then
+    [[ "$INTERACTION_VARIABLE" == STMN2_z && "$RUN_TYPE" == interaction ]] || { echo "STMN2_PLOT_ONLY requires STMN2 interaction mode" >&2; exit 1; }
+    stmn2_render_plots
+    exit 0
+fi
+
 # ── Step 0: Pre-flight ────────────────────────────────────────────────
 echo "[0] Verifying file existence and alignment..."
 for f in "$SNP_FILE" "$CIRC_FILE" "$COV_FILE" "$CIRC_LOC" "$SNP_LOC" "$BIM"; do
@@ -155,7 +170,7 @@ fwrite(y[!duplicated(geneid)],paste0(prefix,".lead_snps.txt"),sep="\t")
 fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
 message("STMN2 FDR-significant pairs: ",nrow(y))
 RSTMN2
-    Rscript "$PIPELINE/_cQTL_boxplot_LINEAR_CROSS.R" "${OUTPUT_PREFIX}.top_for_boxplot.txt" "$SNP_FILE" "$CIRC_FILE" "$COV_FILE" "$SNP_LOC" "$OUTDIR" "$TISSUE_DIR"
+    stmn2_render_plots
     echo "STMN2 cQTL complete: $OUTDIR"
     exit 0
 fi
