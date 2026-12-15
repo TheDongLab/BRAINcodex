@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=build_splicing_matrix
-#SBATCH --output=build_splicing_matrix_%j.out
-#SBATCH --error=build_splicing_matrix_%j.err
+#SBATCH --output=/home/zw529/donglab/data/target_ALS/QTL/build_splicing_matrix_%j.out
+#SBATCH --error=/home/zw529/donglab/data/target_ALS/QTL/build_splicing_matrix_%j.err
 #SBATCH --time=23:00:00
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=160G
@@ -193,6 +193,7 @@ fi
 if [[ "$MODE" == all || "$MODE" == rpm ]]; then
 python3 - <<'RPM_PY'
 """Build read-count and RPM matrices from unclustered LeafCutter .junc files."""
+import filecmp
 import os, re, csv, tempfile
 from pathlib import Path
 from collections import defaultdict
@@ -233,10 +234,33 @@ elif EXPERIMENT=="answer_ALS":
         if norm(p.stem)==norm(sample): paths[sample].append(p)
 else:
     raise ValueError("EXPERIMENT must be target_ALS or answer_ALS")
+# Resolve duplicate sample paths before reading the cohort into memory.
+duplicate_sources = {}
+for sample, candidates in paths.items():
+    if len(candidates) < 2:
+        continue
+    candidates = sorted(candidates)
+    reference = candidates[0]
+    if any(not (reference.samefile(p) or filecmp.cmp(reference, p, shallow=False))
+           for p in candidates[1:]):
+        raise ValueError(f"Conflicting junction counts for {sample}: {candidates}")
+
+    complete = [p for p in candidates if (p.parents[2] / "bam.stat").is_file()]
+    if complete:
+        selected = complete[0]
+        stats = mapped_reads(selected.parents[2] / "bam.stat")
+        if any(mapped_reads(p.parents[2] / "bam.stat") != stats for p in complete[1:]):
+            raise ValueError(f"Conflicting primary read totals for {sample}: {complete}")
+    else:
+        selected = reference
+
+    duplicate_sources[sample] = ";".join(str(p) for p in candidates if p != selected)
+    paths[sample] = [selected]
+    print(f"{sample}: collapsed {len(candidates)} identical junction sources; using {selected}", flush=True)
+
 samples=[]; audit=[]; ids={}; indices=array("q"); data=array("q"); indptr=[0]
 for sample in sorted(wanted):
     candidates=paths[sample]
-    if len(candidates)>1: raise ValueError(f"Ambiguous junction source for {sample}: {candidates}")
     if not candidates:
         audit.append(dict(sample_id=sample,status="missing_junc")); continue
     p=candidates[0]; stats=p.parents[2]/"bam.stat"
@@ -265,6 +289,7 @@ for sample in sorted(wanted):
                       primary_mapped_qc_pass=passed,primary_mapped_qc_fail=failed,
                       primary_mapped_reads=passed+failed,primary_reads=total,
                       n_junctions=len(seen),unstranded_rows_excluded=n_unstranded,
+                      duplicate_junction_sources=duplicate_sources.get(sample, ""),
                       denominator_definition="bam.stat_primary_mapped_QCpass_plus_QCfail_reads"))
     print(f"{sample}: {len(seen):,} junctions",flush=True)
 if not samples or not ids: raise ValueError("No usable samples/junctions")
