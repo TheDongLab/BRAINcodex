@@ -410,7 +410,9 @@ for (t in unique(summ$tissue)) {
   plot(s$c_index_mean, y, xlim = range(c(0.4, 1, s$c_index_mean - s$c_index_sd, s$c_index_mean + s$c_index_sd), na.rm = TRUE),
        yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", if (OUTCOME == "binary") "#7b4ea3" else "#487895"), xlab = "Out-of-fold ordinal C-index (mean +/- SD across repeats)", ylab = "")
   segments(s$c_index_mean - s$c_index_sd, y, s$c_index_mean + s$c_index_sd, y, col = ifelse(s$n_ce == 0, "grey50", if (OUTCOME == "binary") "#7b4ea3" else "#487895"))
-  axis(2, at = y, labels = s$subset, las = 1, cex.axis = .8)
+  top <- if (nrow(fq)) fq$chosen[1] else ""   # most-picked combination in nested CV, shown in bold
+  axis(2, at = y, labels = FALSE)
+  mtext(s$subset, side = 2, at = y, line = 1, las = 1, adj = 1, cex = .8, font = ifelse(s$subset == top, 2, 1))
   abline(v = .5, lty = 2); abline(v = nest, col = "#c44e52", lty = 3)
   title(paste0(t, " | ", CELL, " pTDP-43 (", OUTCOME, ") | n=", availability$complete_panel[availability$tissue == t], " subjects"), cex.main = .9)
   notes <- c(
@@ -423,7 +425,7 @@ for (t in unique(summ$tissue)) {
     else "Black dashed line = 0.5, chance. The null sits slightly below 0.5, a known cross-validation artifact.",
     paste0("Red dotted line = ", sprintf("%.3f", nest), ", nested-CV estimate: an inner CV picks the combination using training subjects only, then it is scored on the held-out fold;"),
     "  this is the unbiased accuracy of 'choose the best combination'.",
-    paste0("  Nested CV picked: ", paste0(head(fq$chosen[fq$fraction >= .01], 5), " ", round(100 * head(fq$fraction[fq$fraction >= .01], 5)), "%", collapse = ", "), "."))
+    paste0("  Nested CV picked (bold on the y axis): ", paste0(head(fq$chosen[fq$fraction >= .01], 5), " ", round(100 * head(fq$fraction[fq$fraction >= .01], 5)), "%", collapse = ", "), "."))
   mtext(notes, side = 1, outer = TRUE, line = seq(0.2, by = 1, length.out = length(notes)), at = 0.03, adj = 0, cex = .55, col = "grey25")
   dev.off()
 }
