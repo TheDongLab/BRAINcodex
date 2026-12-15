@@ -196,19 +196,13 @@ y <- x[!is.na(FDR) & FDR < threshold]; y <- y[order(`p-value`)]
 fwrite(x,paste0(prefix,".full_annotated.txt"),sep="\t")
 fwrite(y,paste0(prefix,".FDR",threshold,".txt"),sep="\t")
 fwrite(y[!duplicated(geneid)],paste0(prefix,".lead_snps.txt"),sep="\t")
-if (splicing) {
-  u <- x[grepl("(^|;)UNC13A(;|$)",host_gene)][order(`p-value`)]
-  fwrite(u,paste0(prefix,".UNC13A_reported_pairs.txt"),sep="\t")
-  # All significant UNC13A pairs and the strongest reported pair per junction.
-  z <- unique(rbind(u[!is.na(FDR)&FDR<threshold,.(geneid,snpid)],u[!duplicated(geneid),.(geneid,snpid)]))
-  fwrite(z,paste0(prefix,".top_for_boxplot.txt"),sep="\t")
-} else fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
+fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
 message("STMN2 FDR-significant pairs: ",nrow(y))
 RSTMN2
     export STMN2_RESULTS_FILE="${OUTPUT_PREFIX}.full_annotated.txt"
     if [[ "$MODE" == splicing ]]; then
         Rscript "$PIPELINE/_splicing_STMN2_main_effect.R" "$EXPR_FILE" "$COV_FILE" "$INDIR/splicing_annotation.tsv" "$OUTPUT_PREFIX"
-        echo "[STMN2] Generating UNC13A-only interaction plots..."
+        echo "[STMN2] Generating interaction plots for FDR-significant splicing pairs..."
     else
         echo "[STMN2] Generating continuous-score plots for FDR-significant pairs..."
     fi
