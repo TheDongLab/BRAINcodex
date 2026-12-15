@@ -22,7 +22,7 @@ for (P in c("neuronal", "glial")) for (O in rows) for (cc in cols) {
 }
 tissues <- sort(unique(unlist(lapply(runs, function(x) x$summ$tissue))))
 
-panel <- function(x, t, main) {
+panel <- function(x, t, main, pc = "#487895") {
   s <- if (!is.null(x$summ)) x$summ[x$summ$tissue == t, ] else NULL
   sz <- if (!is.null(x$size)) x$size[x$size$tissue == t, ] else NULL
   if (is.null(s) || !nrow(s)) {
@@ -36,8 +36,8 @@ panel <- function(x, t, main) {
   y <- seq_len(nrow(s)); isnull <- s$n_ce == 0
   lo <- s$c_index_mean - s$c_index_sd; hi <- s$c_index_mean + s$c_index_sd
   plot(s$c_index_mean, y, xlim = c(0, 1), ylim = c(.5, nrow(s) + .5), yaxt = "n", pch = 19, cex = .8,
-       col = ifelse(isnull, "grey50", "#487895"), xlab = "CV C-index (mean +/- SD)", ylab = "")
-  segments(pmax(lo, 0), y, pmin(hi, 1), y, col = ifelse(isnull, "grey50", "#487895"))
+       col = ifelse(isnull, "grey50", pc), xlab = "CV C-index (mean +/- SD)", ylab = "")
+  segments(pmax(lo, 0), y, pmin(hi, 1), y, col = ifelse(isnull, "grey50", pc))
   axis(2, at = y, labels = sub("^null.*", "null", s$subset), las = 1, cex.axis = .7)
   abline(v = .5, lty = 2); if (length(nest)) abline(v = nest, col = "#c44e52", lty = 3, lwd = 1.5)
   n <- if (!is.null(sz) && nrow(sz)) sz$complete_panel[1] else NA
@@ -59,11 +59,12 @@ for (P in c("neuronal", "glial")) for (t in tissues) {
   par(mfrow = c(2, 4), mar = c(4, 9.5, 3.2, 1), oma = c(1.5, 2.5, 3, 0))
   for (O in rows) for (i in seq_along(cols)) {
     cc <- cols[[i]]
-    panel(runs[[paste(P, cc[1], cc[2], O, sep = "_")]], t, paste0(LETTERS[(match(O, rows) - 1) * 4 + i], ". ", col_lab[i]))
+    panel(runs[[paste(P, cc[1], cc[2], O, sep = "_")]], t, paste0(LETTERS[(match(O, rows) - 1) * 4 + i], ". ", col_lab[i]),
+          pc = if (O == "binary") "#7b4ea3" else "#487895")
   }
   mtext(paste0(t, " | ", P, " pTDP-43"), outer = TRUE, line = 1, font = 2, cex = 1.1)
   mtext(row_lab, side = 2, outer = TRUE, at = c(.75, .25), line = .8, font = 2, cex = .85)
-  mtext("Black dashed = 0.5 (chance); red dotted = nested-CV estimate; grey = null model (no cryptic exons)",
+  mtext("Blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons); black dashed = 0.5 (chance); red dotted = nested-CV estimate",
         side = 1, outer = TRUE, line = .3, cex = .7)
   dev.off(); message("Wrote ", f)
 }
