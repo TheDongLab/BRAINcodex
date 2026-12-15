@@ -118,6 +118,22 @@ CIS_FILE="${OUTPUT_PREFIX}.cis.txt"
 FDR_THRESH=0.05
 TOP_N=1000000
 
+# Render existing significant results first as a top-30 set, then as all pairs.
+stmn2_render_plots() {
+    export STMN2_RESULTS_FILE="${OUTPUT_PREFIX}.full_annotated.txt"
+    [[ -s "$STMN2_RESULTS_FILE" && -s "${OUTPUT_PREFIX}.top_for_boxplot.txt" ]] || { echo "Missing existing STMN2 results or pair list" >&2; return 1; }
+    for STMN2_PLOT_SET in top30 all; do
+        export STMN2_PLOT_SET
+        echo "[STMN2] Rendering $STMN2_PLOT_SET"
+        Rscript "$PIPELINE/_eQTL_boxplot_LINEAR_CROSS.R" "${OUTPUT_PREFIX}.top_for_boxplot.txt" "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" "$SNP_LOC" "$OUTDIR" "$FILE_PREFIX"
+    done
+}
+if [[ "${STMN2_PLOT_ONLY:-0}" == 1 ]]; then
+    [[ "$INTERACTION_VARIABLE" == STMN2_z && "$RUN_TYPE" == interaction ]] || { echo "STMN2_PLOT_ONLY requires STMN2 interaction mode" >&2; exit 1; }
+    stmn2_render_plots
+    exit 0
+fi
+
 # ── Step 0: Pre-flight ────────────────────────────────────────────────
 echo "[0] Verifying file existence and alignment..."
 for f in "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" "$GENE_LOC" "$SNP_LOC" "$BIM"; do
@@ -196,7 +212,7 @@ RSTMN2
     else
         echo "[STMN2] Generating continuous-score plots for FDR-significant pairs..."
     fi
-    Rscript "$PIPELINE/_eQTL_boxplot_LINEAR_CROSS.R" "${OUTPUT_PREFIX}.top_for_boxplot.txt" "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" "$SNP_LOC" "$OUTDIR" "$FILE_PREFIX"
+    stmn2_render_plots
     echo "STMN2 run complete: $OUTDIR (diagnosis adjustment: $STMN2_ADJUST_DIAGNOSIS)"
     exit 0
 fi
