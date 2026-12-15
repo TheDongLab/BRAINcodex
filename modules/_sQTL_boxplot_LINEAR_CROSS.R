@@ -10,6 +10,65 @@ suppressPackageStartupMessages({
   library(data.table)
 })
 
+# Shared helpers for STMN2-only pathology and genotype panels.
+stmn2_select_pairs <- function(pairs, result_file, phenotype_col, output_dir, tissue) {
+  if (!file.exists(result_file)) stop('Missing interaction results: ', result_file)
+  h <- names(data.table::fread(result_file,nrows=0)); gene <- if ('geneid' %in% h) 'geneid' else if ('gene' %in% h) 'gene' else stop('Missing phenotype ID in results')
+  snp <- if ('snpid' %in% h) 'snpid' else if ('SNP' %in% h) 'SNP' else stop('Missing SNP ID in results')
+  if (!all(c('beta','p-value','FDR') %in% h)) stop('Results require beta, p-value, FDR')
+  r <- data.table::fread(result_file,select=c(gene,snp,'beta','p-value','FDR'), colClasses=list(character=c(gene,snp)))
+  data.table::setnames(r,c(gene,snp),c('event_id','snp_id'))
+  r <- r[is.finite(beta)&is.finite(`p-value`)&is.finite(FDR)&FDR<0.05&`p-value`<0.05]
+  if(anyDuplicated(r[,.(event_id,snp_id)])) stop('Duplicate significant SNP/phenotype results')
+  r[, .abs_beta := abs(beta)]
+  data.table::setorder(r,-.abs_beta,`p-value`,event_id,snp_id)
+  r[, .abs_beta := NULL]
+  r <- head(r,30L)
+  key <- paste(pairs[[phenotype_col]],pairs[['snpid']],sep='\t'); ix <- match(paste(r$event_id,r$snp_id,sep='\t'),key)
+  if(anyNA(ix)) stop('Top FDR-significant pairs absent from provided pairs file: use the complete top_for_boxplot.txt')
+  pairs <- pairs[ix]; pairs[, `:=`(.interaction_beta=r$beta,.interaction_p=r[['p-value']],.interaction_FDR=r$FDR)]
+  data.table::fwrite(r,file.path(output_dir,paste0(tissue,'_STMN2_selected_pairs_by_beta.tsv')),sep='\t')
+  pairs
+}
+stmn2_pathology <- function(scores, sample_ids, tissue, expr_file, experiment) {
+  n <- length(sample_ids); answer <- data.table::data.table(category=rep(NA_character_,n),match_type=rep(NA_character_,n))
+  if(experiment!='target_ALS') return(answer)
+  if(!all(c('donor','sample') %in% names(scores))) stop('STMN2 score file needs donor and sample')
+  if(anyDuplicated(scores$donor)) stop('Duplicate donors in scores')
+  idx <- match(sample_ids,scores$donor); if(anyNA(idx)) stop('Score donor matching failed')
+  samples <- scores$sample[idx]; normalize <- function(x) toupper(gsub('-','_',trimws(as.character(x)),fixed=TRUE))
+  path <- Sys.getenv('STMN2_PATHOLOGY_FILE', file.path(path.expand('~/donglab/data'),experiment,'QTL','tdp43_cryptic_splicing_events','tdp43_pathology_sample_matches.tsv'))
+  if(!file.exists(path)) { warning('Pathology matches unavailable: ',path); return(answer) }
+  x <- data.table::fread(path, colClasses='character'); needed <- c('dataset','tissue','sample','pathology_match','tdp43_neuronal')
+  if(!all(needed %in% names(x))) stop('Pathology match table missing columns')
+  x <- x[dataset=='target_ALS' & pathology_match %in% c('exact_sample','subject_tissue_different_specimen')]; x[, key:=normalize(sample)]
+  reg <- rep(NA_character_,n); files <- c(file.path(dirname(expr_file),'sample_audit.tsv'),file.path(path.expand('~/donglab/data'),experiment,tissue,'eQTL','STMN2_CE_results','sample_audit.tsv'))
+  for(f in unique(files[file.exists(files)])) { a <- data.table::fread(f); if(all(c('donor','region') %in% names(a))) { a <- a[donor %in% sample_ids & !is.na(region) & nzchar(region)]; if(anyDuplicated(a$donor)) stop('Duplicate region assignments in ',f); reg <- as.character(a$region[match(sample_ids,a$donor)]); break } }
+  for(i in seq_len(n)) { tmp<-x[key==normalize(samples[i])]; if(!is.na(reg[i])) tmp<-tmp[tissue==reg[i]] else if(!tissue %in% c('Cortex','Spinal_Cord')) { target<-tissue; tmp<-tmp[tissue==target] } else next
+    tmp<-tmp[tdp43_neuronal %in% c('Absent','Sparse','Moderate','Frequent')]; if(!nrow(tmp)||data.table::uniqueN(tmp$tdp43_neuronal)!=1L||data.table::uniqueN(tmp$tissue)!=1L) next
+    answer$category[i]<-tmp$tdp43_neuronal[1]; answer$match_type[i]<-if(any(tmp$pathology_match=='exact_sample')) 'exact_sample' else 'subject_tissue_different_specimen'
+  }; answer
+}
+stmn2_extra_page <- function(y, genotype, read_counts, path, sample_ids, event, snp, beta, pv, counted, label, out_dir, tissue, collect=FALSE) {
+  group <- ifelse(path$category %in% c('Absent','Sparse'),'Absent/Sparse',ifelse(path$category %in% c('Moderate','Frequent'),'Moderate/Frequent',NA_character_))
+  rg<-ifelse(read_counts>=2,'>=2','<2'); ok<-is.finite(y)&is.finite(genotype)&genotype %in% 0:2 & is.finite(read_counts)
+  old<-par(no.readonly=TRUE); on.exit(par(old),add=TRUE); par(mfrow=c(3,2),mar=c(5,4,3,1),oma=c(0,0,3,0))
+  panel <- function(g, lev, title, use) { v<-y[use]; g<-g[use]; r<-rg[use]; if(!length(v)) {plot.new(); title(main=title); text(.5,.5,'No matched observations'); return()}; lim<-if(grepl('PSI|Circularization',label)) c(0,100) else range(v); if(diff(lim)==0) lim<-lim+c(-.5,.5); plot(NA,xlim=c(.5,length(lev)+.5),ylim=lim,xaxt='n',xlab='',ylab=label,main=title); axis(1,at=seq_along(lev),labels=paste0(lev,'\n(n=',vapply(lev,function(x)sum(g==x,na.rm=TRUE),integer(1)),')')); for(j in seq_along(lev)) for(k in 1:2) { vals<-v[!is.na(g)&g==lev[j]&r==c('<2','>=2')[k]]; if(!length(vals)) next; xpos<-j+ifelse(k==1,-.16,.16); boxplot(vals,at=xpos,add=TRUE,axes=FALSE,boxwex=.25,col=adjustcolor(c('#1b6ca8','#d66a15')[k],alpha.f=.25),outline=FALSE); points(jitter(rep(xpos,length(vals)),amount=.06),vals,pch=16,cex=.45,col=c('#1b6ca8','#d66a15')[k]) }; legend('topright',legend=c('STMN2 reads <2','STMN2 reads >=2'),col=c('#1b6ca8','#d66a15'),pch=16,bty='n',cex=.6) }
+  v<-list(list('Additive',c('Ref/Ref','Het','Hom Alt')[genotype+1],c('Ref/Ref','Het','Hom Alt')),list('Dominant Alt',ifelse(genotype==0,'Ref/Ref','Any Alt'),c('Ref/Ref','Any Alt')),list('Recessive Alt',ifelse(genotype==2,'Hom Alt','Non-Hom Alt'),c('Non-Hom Alt','Hom Alt')))
+  for(a in v) {panel(a[[2]],a[[3]],a[[1]],ok); panel(group,c('Absent/Sparse','Moderate/Frequent'),'Neuronal pTDP-43',ok&!is.na(group))}
+  mtext(paste0(event,' | ',snp,' | Interaction p = ',format.pval(pv,digits=3,eps=0),' | Beta = ',formatC(beta,digits=3,format='g'),' (counted ',counted,')'),outer=TRUE,line=1,cex=.8)
+  if(collect) { o<-data.table::data.table(donor=sample_ids,event_id=event,snpid=snp,phenotype=y,alt_genotype=genotype,cryptic_reads=read_counts,pathology=path$category,pathology_group=group,pathology_match=path$match_type,plotted=ok); data.table::fwrite(o,file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv')),sep='\t',append=file.exists(file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv'))),col.names=!file.exists(file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv'))),na='NA') }
+}
+
+stmn2_write_group_summary <- function(out_dir,tissue) {
+  f <- file.path(out_dir,paste0(tissue,"_STMN2_plot_sample_summary.tsv")); if(!file.exists(f)) return(invisible(NULL))
+  d <- data.table::fread(f); d <- d[plotted==TRUE]
+  if (!nrow(d)) return(invisible(NULL))
+  d[, cryptic_group := ifelse(cryptic_reads >= 2,"at least 2","fewer than 2")]
+  v <- d[,.(n=.N,phenotype_mean=mean(phenotype),phenotype_median=median(phenotype)),by=.(event_id,snpid,alt_genotype,cryptic_group,pathology,pathology_group,pathology_match)]
+  data.table::fwrite(v,file.path(out_dir,paste0(tissue,"_STMN2_plot_group_summary.tsv")),sep="\t",na="NA")
+}
+
 args <- commandArgs(TRUE)
 if (length(args) < 7) {
   stop("Usage: Rscript _sQTL_boxplot_LINEAR_CROSS.R <pairs_file> <snp_file> <psi_file> <cov_file> <snp_loc> <out_dir> <tissue>")
@@ -30,6 +89,11 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
   setnames(pairs, names(pairs)[1:2], c("phenotype_id","snpid"))
 
   if (!nrow(pairs)) { message("No pairs to plot"); quit(save="no", status=0) }
+  rank_file <- Sys.getenv("STMN2_RESULTS_FILE", file.path(out_dir,paste0(tissue,"_sQTL.full_annotated.txt")))
+  pairs <- stmn2_select_pairs(pairs,rank_file,"phenotype_id",out_dir,tissue)
+  if (!nrow(pairs)) { message("No FDR-significant pairs"); quit(save="no",status=0) }
+  unlink(file.path(out_dir,paste0(tissue,"_STMN2_plot_sample_summary.tsv")))
+
   # Use the covariate-adjusted interaction statistics from the QTL scan.
   mode <- if (Sys.getenv("STMN2_ADJUST_DIAGNOSIS", "1") == "0") "interaction_results_filtered_no_diagnosis" else "interaction_results_filtered"
   default_result <- file.path(dirname(psi_file), mode, paste0(tissue, "_sQTL.full_annotated.txt"))
@@ -108,6 +172,7 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
   if (anyDuplicated(scores$donor) || !setequal(scores$donor,ids)) stop("STMN2 score sample mismatch")
   scores <- scores[match(ids,donor)]; reads <- as.numeric(scores$cryptic_reads)
   if(any(!is.finite(reads)) || any(reads<0)) stop("Invalid cryptic counts")
+  stmn2_pat <- stmn2_pathology(scores,ids,tissue,psi_file,Sys.getenv("EXPERIMENT","target_ALS"))
   raw <- Sys.getenv("EQTL_RAW_FILE",file.path(path.expand("~/donglab/data"),Sys.getenv("EXPERIMENT","target_ALS"),"QTL/plink/joint_all_chrs_matrixEQTL.raw"))
   raw_cols <- scan(raw,what=character(),nlines=1,quiet=TRUE)
   raw_cols <- raw_cols[grepl("^[^:]+:[0-9]+:[ACGT]+:[ACGT]+_[ACGT]+$",raw_cols)]
@@ -154,10 +219,12 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
       }
       # Beta is for the PLINK-counted allele and remains on the model's fraction scale.
       legend("topright", legend=c(paste0("Interaction p = ",format.pval(pv[i],digits=3,eps=0)), paste0("Beta = ",formatC(beta[i],digits=3,format="g")," (counted ",a$counted[1],")")), bty="n", cex=.68)
+      if (style=="genotype_category") stmn2_extra_page(yy,gg,reads[ok],stmn2_pat[ok],ids[ok],event,snp,beta[i],pv[i],a$counted[1],"Splicing PSI (%)",out_dir,tissue,collect=TRUE)
       made<-made+1L
     }
     dev.off(); message(style," plots: ",made,"; ",file)
   }
+  stmn2_write_group_summary(out_dir,tissue)
   quit(save="no",status=0)
 }
 
