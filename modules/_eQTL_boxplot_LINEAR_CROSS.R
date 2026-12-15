@@ -24,11 +24,13 @@ stmn2_select_pairs <- function(pairs, result_file, phenotype_col, output_dir, ti
   r[, .abs_beta := abs(beta)]
   data.table::setorder(r,-.abs_beta,`p-value`,event_id,snp_id)
   r[, .abs_beta := NULL]
-  r <- head(r,30L)
+  allowed <- paste(pairs[[phenotype_col]], pairs[["snpid"]], sep="\t")
+  r <- r[paste(event_id, snp_id, sep="\t") %in% allowed]
+  if (identical(Sys.getenv("STMN2_PLOT_SET", "top30"), "top30")) r <- head(r, 30L)
   key <- paste(pairs[[phenotype_col]],pairs[['snpid']],sep='\t'); ix <- match(paste(r$event_id,r$snp_id,sep='\t'),key)
   if(anyNA(ix)) stop('Top FDR-significant pairs absent from provided pairs file: use the complete top_for_boxplot.txt')
   pairs <- pairs[ix]; pairs[, `:=`(.interaction_beta=r$beta,.interaction_p=r[['p-value']],.interaction_FDR=r$FDR)]
-  data.table::fwrite(r,file.path(output_dir,paste0(tissue,'_STMN2_selected_pairs_by_beta.tsv')),sep='\t')
+  data.table::fwrite(r,file.path(output_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_selected_pairs_by_beta.tsv')),sep='\t')
   pairs
 }
 stmn2_pathology <- function(scores, sample_ids, tissue, expr_file, experiment) {
@@ -58,16 +60,16 @@ stmn2_extra_page <- function(y, genotype, read_counts, path, sample_ids, event, 
   v<-list(list('Additive',c('Ref/Ref','Het','Hom Alt')[genotype+1],c('Ref/Ref','Het','Hom Alt')),list('Dominant Alt',ifelse(genotype==0,'Ref/Ref','Any Alt'),c('Ref/Ref','Any Alt')),list('Recessive Alt',ifelse(genotype==2,'Hom Alt','Non-Hom Alt'),c('Non-Hom Alt','Hom Alt')))
   for(a in v) {panel(a[[2]],a[[3]],a[[1]],ok); panel(group,c('Absent/Sparse','Moderate/Frequent'),'Neuronal pTDP-43',ok&!is.na(group))}
   mtext(paste0(event,' | ',snp,' | Interaction p = ',format.pval(pv,digits=3,eps=0),' | Beta = ',formatC(beta,digits=3,format='g'),' (counted ',counted,')'),outer=TRUE,line=1,cex=.8)
-  if(collect) { o<-data.table::data.table(donor=sample_ids,event_id=event,snpid=snp,phenotype=y,alt_genotype=genotype,cryptic_reads=read_counts,pathology=path$category,pathology_group=group,pathology_match=path$match_type,plotted=ok); data.table::fwrite(o,file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv')),sep='\t',append=file.exists(file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv'))),col.names=!file.exists(file.path(out_dir,paste0(tissue,'_STMN2_plot_sample_summary.tsv'))),na='NA') }
+  if(collect) { o<-data.table::data.table(donor=sample_ids,event_id=event,snpid=snp,phenotype=y,alt_genotype=genotype,cryptic_reads=read_counts,pathology=path$category,pathology_group=group,pathology_match=path$match_type,plotted=ok); data.table::fwrite(o,file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv')),sep='\t',append=file.exists(file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv'))),col.names=!file.exists(file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv'))),na='NA') }
 }
 
 stmn2_write_group_summary <- function(out_dir,tissue) {
-  f <- file.path(out_dir,paste0(tissue,"_STMN2_plot_sample_summary.tsv")); if(!file.exists(f)) return(invisible(NULL))
+  f <- file.path(out_dir,paste0(tissue,"_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"),"_plot_sample_summary.tsv")); if(!file.exists(f)) return(invisible(NULL))
   d <- data.table::fread(f); d <- d[plotted==TRUE]
   if (!nrow(d)) return(invisible(NULL))
   d[, cryptic_group := ifelse(cryptic_reads >= 2,"at least 2","fewer than 2")]
   v <- d[,.(n=.N,phenotype_mean=mean(phenotype),phenotype_median=median(phenotype)),by=.(event_id,snpid,alt_genotype,cryptic_group,pathology,pathology_group,pathology_match)]
-  data.table::fwrite(v,file.path(out_dir,paste0(tissue,"_STMN2_plot_group_summary.tsv")),sep="\t",na="NA")
+  data.table::fwrite(v,file.path(out_dir,paste0(tissue,"_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"),"_plot_group_summary.tsv")),sep="\t",na="NA")
 }
 
 args <- commandArgs(TRUE)
@@ -108,7 +110,7 @@ if (identical(Sys.getenv("INTERACTION_VARIABLE", "is_als"), "STMN2_z")) {
   respath <- Sys.getenv("STMN2_RESULTS_FILE", file.path(out_dir, paste0(tissue,"_eQTL.full_annotated.txt")))
   pairs <- stmn2_select_pairs(pairs,respath,"geneid",out_dir,tissue)
   if (!nrow(pairs)) { message("No FDR-significant pairs"); quit(save="no",status=0) }
-  unlink(file.path(out_dir,paste0(tissue,"_STMN2_plot_sample_summary.tsv")))
+  unlink(file.path(out_dir,paste0(tissue,"_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"),"_plot_sample_summary.tsv")))
 }
 
 # GENCODE annotation used by this pipeline; allow an explicit override.
@@ -238,7 +240,7 @@ if (interaction_variable == "STMN2_z") {
   cryptic <- suppressWarnings(as.numeric(scores$cryptic_reads)); depth <- suppressWarnings(as.numeric(scores$depth))
   if (any(!is.finite(cryptic)) || any(cryptic < 0) || any(cryptic != floor(cryptic)) || any(!is.finite(depth)) || any(depth < 10) || any(depth < cryptic)) stop("Invalid cryptic counts or junction depth below 10")
   stmn2_pat <- stmn2_pathology(scores,sample_ids,tissue,expr_file,experiment)
-  output <- file.path(out_dir, paste0(tissue, "_STMN2_interaction_plots.pdf"))
+  output <- file.path(out_dir, paste0(tissue, "_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"),"_interaction_plots.pdf"))
   pdf(output, width=8, height=6)
   n_plot <- 0L
   for (i in seq_len(nrow(pairs))) {
@@ -339,7 +341,7 @@ if (interaction_variable == "STMN2_z") {
   }
   if (!capabilities("cairo")) stop("Cairo graphics is required for the ≥ symbol in genotype plots")
   for (display_type in c("expression", "TPM")) {
-  categorical_output <- file.path(out_dir, paste0(tissue, if (display_type=="TPM") { if (read_mode) "_STMN2_genotype_category_RPM_plots.pdf" else "_STMN2_genotype_category_TPM_plots.pdf" } else "_STMN2_genotype_category_plots.pdf"))
+  categorical_output <- file.path(out_dir, paste0(tissue, "_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"), if (display_type=="TPM") { if (read_mode) "_genotype_category_RPM_plots.pdf" else "_genotype_category_TPM_plots.pdf" } else "_genotype_category_plots.pdf"))
   grDevices::cairo_pdf(categorical_output, width=9, height=7, family="sans")
   n_cat <- 0L
   for (i in seq_len(nrow(pairs))) {
