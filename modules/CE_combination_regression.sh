@@ -136,7 +136,7 @@ x <- x[o, , drop = FALSE]; x <- x[!duplicated(key[o]), , drop = FALSE]
 # Optional ALS-only analysis. ALS = subject_group mentioning "ALS" as a word or "Amyotrophic Lateral Sclerosis",
 # any capitalization. Controls, other neurological disorders and presymptomatic carriers ("Pre-fALS") are dropped.
 if (ALS_ONLY) {
-  sg <- read.delim(GROUP_FILE, stringsAsFactors = FALSE, check.names = FALSE, quote = "")
+  sg <- read.delim(GROUP_FILE, stringsAsFactors = FALSE, check.names = FALSE)   # default quoting: some fields hold quoted line breaks
   if (!all(c("externalsampleid", "subject_group") %in% names(sg))) stop("SUBJECT_GROUP_FILE needs externalsampleid and subject_group columns")
   normk <- function(v) gsub("_", "-", toupper(trimws(as.character(v))))
   als <- grepl("(^|[^a-z])als([^a-z]|$)|amyotrophic lateral sclerosis", tolower(sg$subject_group))
@@ -159,9 +159,12 @@ x$y <- factor(recode[x$path], levels = levs_all, ordered = TRUE)
 
 if (nzchar(COVFILE)) {
   # Matched per RNA sample (externalsampleid) when the file has it, otherwise per subject (subject_id).
-  cv <- read.delim(COVFILE, stringsAsFactors = FALSE, check.names = FALSE, quote = "",
+  cv <- read.delim(COVFILE, stringsAsFactors = FALSE, check.names = FALSE,   # default quoting: quote = "" splits quoted multi-line fields into junk rows
                    na.strings = c("", "NA", "NaN", "Unknown", "unknown", "Not Applicable/NaN"))
   miss <- setdiff(COVS, names(cv)); if (length(miss)) stop("Covariates not in COVARIATE_FILE: ", paste(miss, collapse = ", "))
+  # A numeric covariate read as text would become a factor with one level per value, and prediction fails on unseen levels.
+  for (cc in COVS) if (is.character(cv[[cc]])) { num <- suppressWarnings(as.numeric(cv[[cc]]))
+    if (mean(!is.na(num[!is.na(cv[[cc]])])) >= 0.9) { message("Covariate ", cc, ": read as numeric; ", sum(is.na(num) & !is.na(cv[[cc]])), " non-numeric values set to NA"); cv[[cc]] <- num } }
   key_col <- if ("externalsampleid" %in% names(cv)) "externalsampleid" else if ("subject_id" %in% names(cv)) "subject_id" else
     stop("COVARIATE_FILE needs an externalsampleid or subject_id column")
   norm <- function(v) gsub("_", "-", toupper(trimws(as.character(v))))
@@ -367,6 +370,8 @@ for (t in unique(summ$tissue)) {
 }
 summ <- summ[order(summ$tissue, is.na(summ$rank), summ$rank), ]
 write_tsv(summ, "cv_summary_by_subset.tsv")
+fail_frac <- summ$failed_predictions / (summ$repeats * availability$complete_panel[match(summ$tissue, availability$tissue)])
+for (i in which(fail_frac > 0.05)) message("WARNING: ", summ$tissue[i], " ", summ$subset[i], ": ", round(100 * fail_frac[i]), "% of out-of-fold predictions failed; its scores are unreliable")
 
 nsum <- do.call(rbind, lapply(split(nested, nested$tissue), function(g)
   data.frame(tissue = g$tissue[1], setNames(as.data.frame(t(colMeans(g[metric_cols], na.rm = TRUE))), paste0(metric_cols, "_mean")),
