@@ -4,6 +4,13 @@
 # Each PDF: 2 rows (ordinal4, binary) x 4 columns (all/no cov, all/cov, ALS/no cov, ALS/cov).
 args <- commandArgs(TRUE)
 D <- if (length(args)) args[1] else "."
+wrap_text <- function(x, cex, frac = .93) unlist(lapply(x, function(s) {   # wrap text to the open device's width
+  ind0 <- sub("^( *).*$", "\\1", s); ind <- ind0; words <- strsplit(sub("^ +", "", s), " +")[[1]]
+  out <- character(0); cur <- ""; maxw <- par("din")[1] * frac
+  for (w in words) { cand <- if (nzchar(cur)) paste(cur, w) else w
+    if (nzchar(cur) && strwidth(paste0(ind, cand), units = "inches", cex = cex) > maxw) {
+      out <- c(out, paste0(ind, cur)); cur <- w; ind <- paste0(ind0, "  ") } else cur <- cand }
+  c(out, paste0(ind, cur)) }))
 rd <- function(f) if (file.exists(f)) read.delim(f, stringsAsFactors = FALSE, check.names = FALSE) else NULL
 
 cols <- list(c("all", "nocov"), c("all", "cov"), c("als", "nocov"), c("als", "cov"))
@@ -38,17 +45,17 @@ panel <- function(x, t, main, pc = "#487895") {
   plot(s$c_index_mean, y, xlim = c(0, 1), ylim = c(.5, nrow(s) + .5), yaxt = "n", pch = 19, cex = .8,
        col = ifelse(isnull, "grey50", pc), xlab = "CV C-index (mean +/- SD)", ylab = "")
   segments(pmax(lo, 0), y, pmin(hi, 1), y, col = ifelse(isnull, "grey50", pc))
-  top <- if (nrow(fq)) fq$chosen[1] else ""   # most-picked combination in nested CV, shown in bold
+  top <- fq$chosen[fq$fraction == max(c(fq$fraction, 0))]   # most-picked combination(s) in nested CV, ties all bold
   axis(2, at = y, labels = FALSE)
   mtext(sub("^null.*", "null", s$subset), side = 2, at = y, line = 1, las = 1, adj = 1, cex = .7 * par("cex"),
-        font = ifelse(s$subset == top, 2, 1))
+        font = ifelse(s$subset %in% top, 2, 1))
   abline(v = .5, lty = 2); if (length(nest)) abline(v = nest, col = "#c44e52", lty = 3, lwd = 1.5)
   n <- if (!is.null(sz) && nrow(sz)) sz$complete_panel[1] else NA
   st <- if (!is.null(sz) && nrow(sz)) sz$status[1] else ""
   title(main, cex.main = .85, line = 1.6)
   mtext(paste0("n=", n, if (st == "run_low_power") " (low power)" else "",
                " | nested=", if (length(nest)) sprintf("%.2f", nest) else "NA",
-               " | picked ", if (nrow(fq)) paste0(fq$chosen[1], " ", round(100 * fq$fraction[1]), "%") else "NA"),
+               " | picked ", if (nrow(fq)) paste0(paste(top, collapse = " / "), " ", round(100 * fq$fraction[1]), "%", if (length(top) > 1) " each" else "") else "NA"),
         side = 3, line = .4, cex = .6)
 }
 
@@ -59,15 +66,15 @@ for (P in c("neuronal", "glial")) for (t in tissues) {
   if (!have) next
   f <- file.path(D, paste0(t, "_", P, "_all_models.pdf"))
   pdf(f, width = 17, height = 9)
-  par(mfrow = c(2, 4), mar = c(4, 9.5, 3.2, 1), oma = c(1.5, 2.5, 3, 0))
+  leg <- wrap_text("Bold label = combination(s) picked most often by nested CV (ties all bold); blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons; age/sex/PMI only in covariate columns); black dashed = 0.5 (chance); red dotted = nested-CV estimate for 'pick the best combination'", cex = .7)
+  par(mfrow = c(2, 4), mar = c(4, 9.5, 3.2, 1), oma = c(length(leg) + .5, 2.5, 3, 0))
   for (O in rows) for (i in seq_along(cols)) {
     cc <- cols[[i]]
     panel(runs[[paste(P, cc[1], cc[2], O, sep = "_")]], t, paste0(LETTERS[(match(O, rows) - 1) * 4 + i], ". ", col_lab[i]),
           pc = if (O == "binary") "#7b4ea3" else "#487895")
   }
   mtext(paste0(t, " | ", P, " pTDP-43"), outer = TRUE, line = 1, font = 2, cex = 1.1)
+  mtext(leg, side = 1, outer = TRUE, line = .3 + seq_along(leg) - 1, cex = .7)
   mtext(row_lab, side = 2, outer = TRUE, at = c(.75, .25), line = .8, font = 2, cex = .85)
-  mtext("Bold label = combination picked most often by nested CV; blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons; age/sex/PMI only in covariate columns); black dashed = 0.5 (chance); red dotted = nested-CV estimate for 'pick the best combination'",
-        side = 1, outer = TRUE, line = .3, cex = .7)
   dev.off(); message("Wrote ", f)
 }
