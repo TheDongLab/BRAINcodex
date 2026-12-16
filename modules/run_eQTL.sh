@@ -75,7 +75,7 @@ fi
 # STMN2 uses separately prepared, aligned matrices. Existing defaults are unchanged.
 INTERACTION_VARIABLE="${INTERACTION_VARIABLE:-is_als}"
 export INTERACTION_VARIABLE
-if [[ "$MODE" == splicing && ( "$INTERACTION_VARIABLE" != STMN2_z || "$RUN_TYPE" != interaction || "$EXPERIMENT" != target_ALS ) ]]; then echo "Splicing mode currently supports Target ALS STMN2_z interaction runs only" >&2; exit 1; fi
+if [[ "$MODE" == splicing && "$EXPERIMENT" != target_ALS ]]; then echo "Splicing mode currently supports Target ALS only" >&2; exit 1; fi
 if [[ "$INTERACTION_VARIABLE" != is_als && "$INTERACTION_VARIABLE" != STMN2_z ]]; then echo "ERROR: Unsupported INTERACTION_VARIABLE" >&2; exit 1; fi
 if [[ "$INTERACTION_VARIABLE" == STMN2_z ]]; then
     if [[ "$RUN_TYPE" != interaction || -n "$SUB_DIR" ]]; then echo "ERROR: STMN2_z requires interaction mode and no subdirectory argument" >&2; exit 1; fi
@@ -178,7 +178,8 @@ fi
 
 # STMN2: use strict FDR output; the legacy postprocessor falls back to nominal
 # hits in a file labeled FDR, which is not appropriate for this mode.
-if [ "$INTERACTION_VARIABLE" = STMN2_z ]; then
+# Splicing runs of any type also use this junction-aware post-processing.
+if [[ "$INTERACTION_VARIABLE" == STMN2_z || "$MODE" == splicing ]]; then
     Rscript - "$CIS_FILE" "$SNP_LOC" "$GENE_LOC" "$OUTPUT_PREFIX" "$FDR_THRESH" <<'RSTMN2'
 suppressPackageStartupMessages(library(data.table))
 a <- commandArgs(TRUE); x <- fread(a[1]); snp <- fread(a[2]); gene <- fread(a[3]); prefix <- a[4]; threshold <- as.numeric(a[5])
@@ -199,6 +200,16 @@ fwrite(y[!duplicated(geneid)],paste0(prefix,".lead_snps.txt"),sep="\t")
 fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
 message("STMN2 FDR-significant pairs: ",nrow(y))
 RSTMN2
+    if [[ "$MODE" == splicing ]]; then
+        # Re-fit every cis pair with host-gene expression (and host gene x interaction terms).
+        echo "[splicing] Re-fitting cis pairs with host-gene expression..."
+        Rscript "$PIPELINE/_splicing_host_gene_adjust.R" "$CIS_FILE" "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" \
+            "$INDIR/selected_samples.tsv" "$BASE" "$RUN_TYPE" "$OUTPUT_PREFIX"
+        if [[ "$INTERACTION_VARIABLE" != STMN2_z || "$RUN_TYPE" != interaction ]]; then
+            echo "Splicing run complete: $OUTDIR"
+            exit 0
+        fi
+    fi
     export STMN2_RESULTS_FILE="${OUTPUT_PREFIX}.full_annotated.txt"
     if [[ "$MODE" == splicing ]]; then
         Rscript "$PIPELINE/_splicing_STMN2_main_effect.R" "$EXPR_FILE" "$COV_FILE" "$INDIR/splicing_annotation.tsv" "$OUTPUT_PREFIX"
