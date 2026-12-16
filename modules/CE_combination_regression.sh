@@ -20,7 +20,7 @@ export OUTDIR="${OUTDIR:-$TARGET_ROOT/QTL/tdp43_cryptic_splicing_events}"
 export ZSCORES="${ZSCORES:-$OUTDIR/tdp43_lof_zscores.tsv}"
 export CE_MODEL_OUTDIR="${CE_MODEL_OUTDIR:-$OUTDIR/ce_combination_model}"
 export PATHOLOGY="${PATHOLOGY:-neuronal}"              # neuronal | glial
-export OUTCOME="${OUTCOME:-ordinal4}"                  # ordinal4 | ordinal3 | binary
+export OUTCOME="${OUTCOME:-ordinal4}"                  # ordinal4 | ordinal3 | binary (Absent vs any) | binary_high (Absent+Sparse vs Moderate+Frequent)
 export FEATURE="${FEATURE:-fraction}"                 # fraction | asinsqrt | detected
 export MIN_NONZERO="${MIN_NONZERO:-10}"                # subjects with a nonzero fraction a CE needs to be modeled (10 excludes UNC13A)
 export MIN_JUNCTION_READS="${MIN_JUNCTION_READS:-5}"
@@ -71,7 +71,7 @@ Rscript - <<'RSCRIPT'
 #
 # Environment options (defaults in parentheses):
 #   OUTDIR, ZSCORES (OUTDIR/tdp43_lof_zscores.tsv), CE_MODEL_OUTDIR (OUTDIR/ce_combination_model)
-#   PATHOLOGY neuronal|glial (neuronal); OUTCOME ordinal4|ordinal3|binary (ordinal4)
+#   PATHOLOGY neuronal|glial (neuronal); OUTCOME ordinal4|ordinal3|binary|binary_high (ordinal4)
 #   FEATURE fraction|asinsqrt|detected (fraction): raw fraction, arcsine-square-root fraction,
 #     or 0/1 cryptic junction detected
 #   MIN_NONZERO (10): subjects with a nonzero fraction a CE needs to enter a tissue's panel
@@ -87,6 +87,8 @@ INFILE    <- env("ZSCORES", file.path(OUTDIR, "tdp43_lof_zscores.tsv"))
 RESDIR    <- env("CE_MODEL_OUTDIR", file.path(OUTDIR, "ce_combination_model"))
 CELL      <- env("PATHOLOGY", "neuronal")
 OUTCOME   <- env("OUTCOME", "ordinal4")
+IS_BIN    <- OUTCOME %in% c("binary", "binary_high")
+OUT_LAB   <- switch(OUTCOME, binary = "Absent vs any", binary_high = "Absent/Sparse vs Moderate/Frequent", OUTCOME)   # plot label
 MIN_DEPTH <- as.integer(env("MIN_JUNCTION_READS", "5"))
 MATCHES   <- strsplit(env("PATHOLOGY_MATCHES", "exact_sample,subject_tissue_different_specimen"), ",")[[1]]
 K         <- as.integer(env("CV_FOLDS", "5"))
@@ -152,7 +154,8 @@ recode <- switch(OUTCOME,
   ordinal4 = setNames(lev4, lev4),
   ordinal3 = c(Absent = "Absent", Sparse = "Sparse", Moderate = "Moderate+Frequent", Frequent = "Moderate+Frequent"),
   binary   = c(Absent = "Absent", Sparse = "Present", Moderate = "Present", Frequent = "Present"),
-  stop("OUTCOME must be ordinal4, ordinal3 or binary"))
+  binary_high = c(Absent = "Absent+Sparse", Sparse = "Absent+Sparse", Moderate = "Moderate+Frequent", Frequent = "Moderate+Frequent"),
+  stop("OUTCOME must be ordinal4, ordinal3, binary or binary_high"))
 bad <- setdiff(unique(x$path), names(recode)); if (length(bad)) stop("Unexpected pathology labels: ", paste(bad, collapse = ", "))
 levs_all <- unique(unname(recode))
 x$y <- factor(recode[x$path], levels = levs_all, ordered = TRUE)
@@ -419,12 +422,12 @@ for (t in unique(summ$tissue)) {
   fq <- freq[freq$tissue == t, ]; fq <- fq[order(-fq$fraction), ]
   png(file.path(RESDIR, paste0(t, "_", CELL, "_cv_c_index.png")), width = 1500, height = 1300, res = 170)
   notes <- c(
-    paste0("Y axis: each cryptic-exon combination tested (", if (OUTCOME == "binary") "logistic regression" else "proportional-odds model", ", ", CELL, " pTDP-43 ", if (OUTCOME == "binary") "Absent vs any" else OUTCOME, "); ",
+    paste0("Y axis: each cryptic-exon combination tested (", if (IS_BIN) "logistic regression" else "proportional-odds model", ", ", CELL, " pTDP-43 ", OUT_LAB, "); ",
            if (length(COVS)) paste0("every model also includes ", paste(COVS, collapse = ", "), "; 'null(covariates)' = covariates only, no cryptic exons.")
            else "'null' = no cryptic exons, guesses from category frequencies."),
-    if (OUTCOME == "binary") "X axis: C-index = ROC AUC = fraction of (Absent, any pathology) subject pairs that the model ranks in the right order (0.5 = chance, 1 = perfect)."
+    if (IS_BIN) paste0("X axis: C-index = ROC AUC = fraction of (", sub(" vs ", ", ", OUT_LAB), ") subject pairs that the model ranks in the right order (0.5 = chance, 1 = perfect).")
     else "X axis: ordinal C-index = fraction of subject pairs with different pathology grades that the model ranks in the right order (0.5 = chance, 1 = perfect).",
-    paste0("Dot = mean over ", REPEATS, " repeats of ", folds_used[[t]], "-fold cross-validation (scored only on held-out subjects); bar = +/- 1 SD across repeats (fold-split variability, not a full CI)."),
+    paste0("Dot = mean over ", REPEATS, " repeats of ", folds_used[[t]], "-fold cross-validation (each repeat: one C-index over every subject's held-out prediction); bar = +/- 1 SD across repeats (fold-split variability, not a full CI)."),
     if (length(COVS)) "Black dashed line = 0.5, chance. Judge each combination against the null(covariates) row, which shows what the covariates alone achieve."
     else "Black dashed line = 0.5, chance. The null sits slightly below 0.5, a known cross-validation artifact.",
     paste0("Red dotted line = ", sprintf("%.3f", nest), ", nested-CV estimate: an inner CV picks the combination using training subjects only, then it is scored on the held-out fold;"),
@@ -434,13 +437,13 @@ for (t in unique(summ$tissue)) {
   par(mar = c(4.5, 11, 3, 1), oma = c(length(notes) + .5, 0, 0, 0))
   y <- seq_len(nrow(s))
   plot(s$c_index_mean, y, xlim = range(c(0.4, 1, s$c_index_mean - s$c_index_sd, s$c_index_mean + s$c_index_sd), na.rm = TRUE),
-       yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", if (OUTCOME == "binary") "#7b4ea3" else "#487895"), xlab = paste0("Out-of-fold C-index", if (OUTCOME == "binary") " (= ROC AUC)" else " (ordinal)", ", mean +/- SD across repeats"), ylab = "")
-  segments(s$c_index_mean - s$c_index_sd, y, s$c_index_mean + s$c_index_sd, y, col = ifelse(s$n_ce == 0, "grey50", if (OUTCOME == "binary") "#7b4ea3" else "#487895"))
+       yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", if (IS_BIN) "#7b4ea3" else "#487895"), xlab = paste0("Out-of-fold C-index", if (IS_BIN) " (= ROC AUC)" else " (ordinal)", ", mean +/- SD across repeats"), ylab = "")
+  segments(s$c_index_mean - s$c_index_sd, y, s$c_index_mean + s$c_index_sd, y, col = ifelse(s$n_ce == 0, "grey50", if (IS_BIN) "#7b4ea3" else "#487895"))
   top <- fq$chosen[fq$fraction == max(c(fq$fraction, 0))]   # most-picked combination(s) in nested CV, ties all bold
   axis(2, at = y, labels = FALSE)
   mtext(s$subset, side = 2, at = y, line = 1, las = 1, adj = 1, cex = .8, font = ifelse(s$subset %in% top, 2, 1))
   abline(v = .5, lty = 2); abline(v = nest, col = "#c44e52", lty = 3)
-  title(paste0(t, " | ", CELL, " pTDP-43 (", if (OUTCOME == "binary") "Absent vs any" else OUTCOME, ") | n=", availability$complete_panel[availability$tissue == t], " subjects"), cex.main = .9)
+  title(paste0(t, " | ", CELL, " pTDP-43 (", OUT_LAB, ") | n=", availability$complete_panel[availability$tissue == t], " subjects"), cex.main = .9)
   mtext(notes, side = 1, outer = TRUE, line = seq(0.2, by = 1, length.out = length(notes)), at = 0.03, adj = 0, cex = .55, col = "grey25")
   dev.off()
 }
