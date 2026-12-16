@@ -10,7 +10,7 @@ cols <- list(c("all", "nocov"), c("all", "cov"), c("als", "nocov"), c("als", "co
 col_lab <- c("All subjects, no covariates", "All subjects + age/sex/PMI",
              "ALS only, no covariates", "ALS only + age/sex/PMI")
 rows <- c("ordinal4", "binary")
-row_lab <- c(ordinal4 = "4-level ordinal", binary = "binary (Absent vs any)")
+row_lab <- c(ordinal4 = "4-level ordinal", binary = "binary (Absent vs any; C-index = AUC)")
 
 runs <- list()
 for (P in c("neuronal", "glial")) for (O in rows) for (cc in cols) {
@@ -67,7 +67,7 @@ for (P in c("neuronal", "glial")) for (t in tissues) {
   }
   mtext(paste0(t, " | ", P, " pTDP-43"), outer = TRUE, line = 1, font = 2, cex = 1.1)
   mtext(row_lab, side = 2, outer = TRUE, at = c(.75, .25), line = .8, font = 2, cex = .85)
-  mtext("Bold label = combination picked most often by nested CV; blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons); black dashed = 0.5 (chance); red dotted = nested-CV estimate",
+  mtext("Bold label = combination picked most often by nested CV; blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons; age/sex/PMI only in covariate columns); black dashed = 0.5 (chance); red dotted = nested-CV estimate for 'pick the best combination'",
         side = 1, outer = TRUE, line = .3, cex = .7)
   dev.off(); message("Wrote ", f)
 }
