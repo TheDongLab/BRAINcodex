@@ -241,7 +241,11 @@ for sample, candidates in paths.items():
         continue
     candidates = sorted(candidates)
     reference = candidates[0]
-    if any(not (reference.samefile(p) or filecmp.cmp(reference, p, shallow=False))
+    def junc_content(p):
+        with p.open() as f:
+            return sorted(line.rstrip("\n") for line in f if line.strip())
+    ref_content = junc_content(reference)
+    if any(not (reference.samefile(p) or junc_content(p) == ref_content)
            for p in candidates[1:]):
         raise ValueError(f"Conflicting junction counts for {sample}: {candidates}")
 
