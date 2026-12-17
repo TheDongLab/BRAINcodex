@@ -168,6 +168,9 @@ if (nzchar(COVFILE)) {
   # A numeric covariate read as text would become a factor with one level per value, and prediction fails on unseen levels.
   for (cc in COVS) if (is.character(cv[[cc]])) { num <- suppressWarnings(as.numeric(cv[[cc]]))
     if (mean(!is.na(num[!is.na(cv[[cc]])])) >= 0.9) { message("Covariate ", cc, ": read as numeric; ", sum(is.na(num) & !is.na(cv[[cc]])), " non-numeric values set to NA"); cv[[cc]] <- num } }
+  # age_at_death 0 is a missing-value placeholder in covariates.tsv, not a real age.
+  if ("age_at_death" %in% COVS && is.numeric(cv$age_at_death)) { z <- which(cv$age_at_death <= 0)
+    if (length(z)) { message("Covariate age_at_death: ", length(z), " rows with age 0 set to NA"); cv$age_at_death[z] <- NA } }
   key_col <- if ("externalsampleid" %in% names(cv)) "externalsampleid" else if ("subject_id" %in% names(cv)) "subject_id" else
     stop("COVARIATE_FILE needs an externalsampleid or subject_id column")
   norm <- function(v) gsub("_", "-", toupper(trimws(as.character(v))))
