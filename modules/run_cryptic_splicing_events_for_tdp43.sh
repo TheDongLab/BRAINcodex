@@ -522,10 +522,15 @@ def clean(v): return v if v not in ('','nan','NaN','NA','None') else 'NA'
 key=lambda s: s.replace('-','_').upper()
 genes=['unc13a','stmn2','synj2','phf2']
 rows=[r for r in read(root/'sample_cryptic_splicing.tsv') if r['dataset']=='target_ALS' and r['junction_status']=='ok']
-seen=set()
+# A sample can sit in two folders whose names differ only by case (e.g. Cervical_spinal_cord); keep one copy if identical.
+seen={}; uniq=[]
 for r in rows:
-  if r['sample'] in seen: raise SystemExit('Duplicate sample ID in sample_cryptic_splicing.tsv: '+r['sample'])
-  seen.add(r['sample'])
+  vals={k:v for k,v in r.items() if k!='original_tissue'}
+  if r['sample'] in seen:
+    if seen[r['sample']]!=vals: raise SystemExit('Conflicting duplicate sample ID in sample_cryptic_splicing.tsv: '+r['sample'])
+    print('Dropped identical duplicate sample:',r['sample'],'('+r['original_tissue']+')'); continue
+  seen[r['sample']]=vals; uniq.append(r)
+rows=uniq
 # 1. CE usage matrix (% of competing junction reads).
 with (out/'ce_usage_matrix.tsv').open('w',newline='') as f:
   w=csv.writer(f,delimiter='\t',lineterminator='\n'); w.writerow(['sample_id']+[g.upper() for g in genes])
