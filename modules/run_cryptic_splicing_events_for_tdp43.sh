@@ -546,7 +546,7 @@ path={r['sample']:r for r in read(root/'tdp43_lof_zscores.tsv') if r['dataset']=
 cov_rows=read(os.environ['COVARIATES']); by_sample={key(r['externalsampleid']):r for r in cov_rows}
 by_subject={}
 for r in cov_rows: by_subject.setdefault(r['externalsubjectid'],r)
-fields=['sample_id','subject_id','tissue','original_tissue','diagnosis','diagnosis_subcategory','sex','age_at_death','post_mortem_interval_in_hours','ptdp43_grade_neuronal','ptdp43_grade_glial','pathology_match']
+fields=['sample_id','subject_id','tissue','diagnosis','diagnosis_subcategory','sex','age_at_death','post_mortem_interval_in_hours','ptdp43_grade_neuronal','ptdp43_grade_glial','pathology_match']
 miss=0
 with (out/'samplesheet.tsv').open('w',newline='') as f:
   w=csv.writer(f,delimiter='\t',lineterminator='\n'); w.writerow(fields)
@@ -555,7 +555,7 @@ with (out/'samplesheet.tsv').open('w',newline='') as f:
     subj=p.get('subject_id') or (c or {}).get('externalsubjectid','')
     c=c or by_subject.get(subj,{})
     if not c: miss+=1
-    w.writerow([clean(x) for x in [r['sample'],subj,r['tissue'],r['original_tissue'],c.get('subject_group',''),c.get('subject_group_subcategory',''),c.get('sex',''),('' if c.get('age_at_death','').strip() in ('0','0.0','0.00') else c.get('age_at_death','')),c.get('post_mortem_interval_in_hours',''),p.get('tdp43_neuronal',''),p.get('tdp43_glial',''),p.get('pathology_match','')]])
+    w.writerow([clean(x) for x in [r['sample'],subj,r['tissue'],c.get('subject_group',''),c.get('subject_group_subcategory',''),c.get('sex',''),('' if c.get('age_at_death','').strip() in ('0','0.0','0.00') else c.get('age_at_death','')),c.get('post_mortem_interval_in_hours',''),p.get('tdp43_neuronal',''),p.get('tdp43_glial',''),p.get('pathology_match','')]])
 print('Regression inputs:',out,'| samples:',len(rows),'| samples without covariates:',miss)
 PREP_TABLES
 
