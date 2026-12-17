@@ -669,12 +669,15 @@ fit_one <- function(d, terms, tissue, cell, model) {
                 error = function(e) NULL)
   if (is.null(m)) return(data.frame(tissue = tissue, pathology = cell, model = model, ce = terms, n_subjects = nrow(d), regression = NA,
                                     odds_ratio_per_pct = NA, ci_low = NA, ci_high = NA, p_value = NA, status = "fit_failed"))
-  co <- coef(summary(m))[terms, , drop = FALSE]
-  b <- co[, 1]; se <- co[, 2]
+  # A CE with no variation (e.g. everyone at 0%) or one that duplicates another gets no coefficient: report it as not estimable.
+  co <- tryCatch(coef(summary(m)), error = function(e) NULL)
+  ok <- if (is.null(co)) rep(FALSE, length(terms)) else terms %in% rownames(co)
+  b <- se <- rep(NA_real_, length(terms))
+  if (any(ok)) { b[ok] <- co[terms[ok], 1]; se[ok] <- co[terms[ok], 2] }
   data.frame(tissue = tissue, pathology = cell, model = model, ce = terms, n_subjects = nrow(d),
              regression = if (two) paste0("logistic: ", paste(levels(d$grade), collapse = " vs ")) else "ordinal",
              odds_ratio_per_pct = exp(b), ci_low = exp(b - 1.96 * se), ci_high = exp(b + 1.96 * se),
-             p_value = 2 * pnorm(-abs(b / se)), status = "ok")
+             p_value = 2 * pnorm(-abs(b / se)), status = ifelse(ok & is.finite(se), "ok", "not_estimable"))
 }
 
 res <- list(); counts <- list(); dsets <- list()
