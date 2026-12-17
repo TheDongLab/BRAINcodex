@@ -8,7 +8,7 @@
 #SBATCH --mem=8G
 
 # Which combination of TDP-43 cryptic exons best explains ordinal pTDP-43 pathology?
-# Run after tdp43_cryptic_splicing_events.sh (needs its tdp43_lof_zscores.tsv).
+# Run after run_cryptic_splicing_events_for_tdp43.sh (needs regression_inputs/ce_usage_matrix.tsv and samplesheet.tsv).
 # Override any default at submission, e.g.:  sbatch --export=ALL,OUTCOME=ordinal3 CE_combination_regression.sh
 
 set -euo pipefail
@@ -17,7 +17,8 @@ module load R
 
 export TARGET_ROOT="${TARGET_ROOT:-$HOME/donglab/data/target_ALS}"
 export OUTDIR="${OUTDIR:-$TARGET_ROOT/QTL/tdp43_cryptic_splicing_events}"
-export ZSCORES="${ZSCORES:-$OUTDIR/tdp43_lof_zscores.tsv}"
+export USAGE_MATRIX="${USAGE_MATRIX:-$OUTDIR/regression_inputs/ce_usage_matrix.tsv}"   # CE usage % per sample (NA = < MIN_JUNCTION_READS)
+export SAMPLESHEET="${SAMPLESHEET:-$OUTDIR/regression_inputs/samplesheet.tsv}"
 export CE_MODEL_OUTDIR="${CE_MODEL_OUTDIR:-$OUTDIR/ce_combination_model}"
 export PATHOLOGY="${PATHOLOGY:-neuronal}"              # neuronal | glial
 export OUTCOME="${OUTCOME:-ordinal4}"                  # ordinal4 | ordinal3 | binary (Absent vs any) | binary_high (Absent+Sparse vs Moderate+Frequent)
@@ -35,9 +36,9 @@ export SUBJECT_GROUP_FILE="${SUBJECT_GROUP_FILE:-$TARGET_ROOT/QTL/covariates.tsv
 export COVARIATE_FILE="${COVARIATE_FILE:-}"            # TSV: subject_id + covariate columns
 export COVARIATES="${COVARIATES:-}"                    # comma-separated column names, e.g. age,sex
 
-[[ -r "$ZSCORES" ]] || { echo "Missing input: $ZSCORES (run tdp43_cryptic_splicing_events.sh first)" >&2; exit 1; }
+for f in "$USAGE_MATRIX" "$SAMPLESHEET"; do [[ -r "$f" ]] || { echo "Missing input: $f (run run_cryptic_splicing_events_for_tdp43.sh first)" >&2; exit 1; }; done
 mkdir -p "$CE_MODEL_OUTDIR"
-echo "Input: $ZSCORES"
+echo "Input: $USAGE_MATRIX + $SAMPLESHEET"
 echo "Output: $CE_MODEL_OUTDIR | pathology=$PATHOLOGY outcome=$OUTCOME als_only=$ALS_ONLY feature=$FEATURE folds=$CV_FOLDS repeats=$CV_REPEATS"
 
 Rscript - <<'RSCRIPT'
@@ -83,7 +84,8 @@ suppressPackageStartupMessages(library(MASS))
 
 env <- function(k, d) { v <- Sys.getenv(k, ""); if (nzchar(v)) v else d }
 OUTDIR    <- env("OUTDIR", file.path(Sys.getenv("HOME"), "donglab/data/target_ALS/QTL/tdp43_cryptic_splicing_events"))
-INFILE    <- env("ZSCORES", file.path(OUTDIR, "tdp43_lof_zscores.tsv"))
+USAGE     <- env("USAGE_MATRIX", file.path(OUTDIR, "regression_inputs", "ce_usage_matrix.tsv"))
+SHEET     <- env("SAMPLESHEET", file.path(OUTDIR, "regression_inputs", "samplesheet.tsv"))
 RESDIR    <- env("CE_MODEL_OUTDIR", file.path(OUTDIR, "ce_combination_model"))
 CELL      <- env("PATHOLOGY", "neuronal")
 OUTCOME   <- env("OUTCOME", "ordinal4")
@@ -109,30 +111,35 @@ if (!CELL %in% c("neuronal", "glial")) stop("PATHOLOGY must be neuronal or glial
 if (!FEATURE %in% c("fraction", "asinsqrt", "detected")) stop("FEATURE must be fraction, asinsqrt or detected")
 
 # ---------------------------------------------------------------- data
-x <- read.delim(INFILE, stringsAsFactors = FALSE, check.names = FALSE, na.strings = c("", "NA"))
-need <- c("dataset", "tissue", "sample", "subject_id", "pathology_match", paste0("tdp43_", CELL),
-          paste0(genes, "_junction_depth"), paste0(genes, "_cryptic_fraction"))
-miss <- setdiff(need, names(x)); if (length(miss)) stop("Missing columns: ", paste(miss, collapse = ", "))
-x <- x[x$dataset == "target_ALS", , drop = FALSE]
-x$path <- x[[paste0("tdp43_", CELL)]]
+# CE values come from ce_usage_matrix.tsv, the same table as the usage % file:
+# usage % = 100 * cryptic / (cryptic + canonical) junction reads, NA below MIN_JUNCTION_READS (applied in the prep step).
+# Pathology grades, subject IDs and pathology_match come from samplesheet.tsv.
+u <- read.delim(USAGE, stringsAsFactors = FALSE, check.names = FALSE, na.strings = c("", "NA"))
+s <- read.delim(SHEET, stringsAsFactors = FALSE, check.names = FALSE, na.strings = c("", "NA"))
+names(u) <- tolower(names(u))
+need_u <- c("sample_id", genes); need_s <- c("sample_id", "subject_id", "tissue", "pathology_match", paste0("ptdp43_grade_", CELL))
+miss <- c(setdiff(need_u, names(u)), setdiff(need_s, names(s))); if (length(miss)) stop("Missing columns: ", paste(miss, collapse = ", "))
+if (anyDuplicated(u$sample_id) || anyDuplicated(s$sample_id)) stop("Duplicate sample_id in regression inputs")
+x <- merge(s[need_s], u[need_u], by = "sample_id")
+names(x)[names(x) == "sample_id"] <- "sample"
+x$path <- x[[paste0("ptdp43_grade_", CELL)]]
 x <- x[!is.na(x$path) & !is.na(x$subject_id) & x$pathology_match %in% MATCHES, , drop = FALSE]
 for (g in genes) {
-  d <- x[[paste0(g, "_junction_depth")]]; f <- x[[paste0(g, "_cryptic_fraction")]]
-  f <- ifelse(!is.na(d) & d >= MIN_DEPTH & !is.na(f), f, NA_real_)
+  f <- x[[g]] / 100
   x[[paste0(g, "_fraction")]] <- f
   x[[g]] <- switch(FEATURE, fraction = f, asinsqrt = asin(sqrt(f)), detected = as.numeric(f > 0))
 }
 x$complete <- rowSums(is.na(x[genes])) == 0
-x$total_depth <- rowSums(x[paste0(genes, "_junction_depth")], na.rm = TRUE)
+x$n_measured <- rowSums(!is.na(x[genes]))
 
 # One sample per subject per tissue. Subjects whose samples disagree on pathology are dropped.
-# Otherwise keep a complete sample if there is one, then the greatest total depth, then sample ID.
+# Otherwise keep a complete sample if there is one, then the most measured CEs, then sample ID.
 key <- paste(x$tissue, x$subject_id, sep = "\t")
 conflict <- tapply(x$path, key, function(v) length(unique(v)) > 1)
 dropped_conflict <- sum(conflict)
 x <- x[!conflict[key], , drop = FALSE]
 key <- paste(x$tissue, x$subject_id, sep = "\t")
-o <- order(key, -x$complete, -x$total_depth, x$sample)
+o <- order(key, -x$complete, -x$n_measured, x$sample)
 x <- x[o, , drop = FALSE]; x <- x[!duplicated(key[o]), , drop = FALSE]
 
 # Optional ALS-only analysis. ALS = subject_group mentioning "ALS" as a word or "Amyotrophic Lateral Sclerosis",
