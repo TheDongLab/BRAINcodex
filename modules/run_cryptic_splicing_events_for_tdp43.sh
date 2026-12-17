@@ -555,7 +555,7 @@ with (out/'samplesheet.tsv').open('w',newline='') as f:
     subj=p.get('subject_id') or (c or {}).get('externalsubjectid','')
     c=c or by_subject.get(subj,{})
     if not c: miss+=1
-    w.writerow([clean(x) for x in [r['sample'],subj,r['tissue'],r['original_tissue'],c.get('subject_group',''),c.get('subject_group_subcategory',''),c.get('sex',''),c.get('age_at_death',''),c.get('post_mortem_interval_in_hours',''),p.get('tdp43_neuronal',''),p.get('tdp43_glial',''),p.get('pathology_match','')]])
+    w.writerow([clean(x) for x in [r['sample'],subj,r['tissue'],r['original_tissue'],c.get('subject_group',''),c.get('subject_group_subcategory',''),c.get('sex',''),('' if c.get('age_at_death','').strip() in ('0','0.0','0.00') else c.get('age_at_death','')),c.get('post_mortem_interval_in_hours',''),p.get('tdp43_neuronal',''),p.get('tdp43_glial',''),p.get('pathology_match','')]])
 print('Regression inputs:',out,'| samples:',len(rows),'| samples without covariates:',miss)
 PREP_TABLES
 
