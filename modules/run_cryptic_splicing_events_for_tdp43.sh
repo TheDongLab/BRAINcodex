@@ -58,7 +58,6 @@ for x in ['Motor Cortex Lateral','Motor Cortex Medial','Lateral Motor Cortex','M
 for x in ['Spinal_Cord_Cervical','Cervical Spinal Cord','Cervical_spinal_cord','Spinal_cord_Cervical','Cervical_Spinal_Cord']: remap[x]='Cervical_Spinal_Cord'
 for x in ['Lumbar Spinal Cord','Spinal_Cord_Lumbosacral','Lumbosacral_Spinal_Cord','Lumbar_spinal_cord','Lumbar_Spinal_Cord']: remap[x]='Lumbar_Spinal_Cord'
 remap.update({'Frontal Cortex':'Frontal_Cortex','Frontal_Cortex':'Frontal_Cortex','Cerebellum':'Cerebellum'})
-# Match directory names regardless of capitalization, spaces, or underscores.
 remap.update({
   'Spinal_Cord_Lumbar':'Lumbar_Spinal_Cord',
   'Thoracic_Spinal_Cord':'Thoracic_Spinal_Cord',
@@ -116,12 +115,10 @@ fields=['dataset','tissue','original_tissue','sample','junction_status']+[k+'_re
 write('sample_cryptic_splicing.tsv',rows,fields)
 for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in rows}):
   tissue_rows=[r for r in rows if r['dataset']==dataset and r['tissue']==tissue]
-  # Three views: cryptic splicing, sample-median span, sample-median exon count.
   fig,axes=plt.subplots(2,2,figsize=(12,8),constrained_layout=True)
   for ax,gene in zip(axes.flat,['unc13a','stmn2','synj2','phf2']):
     fractions=[float(r[gene+'_cryptic_fraction']) for r in tissue_rows if r.get(gene+'_cryptic_fraction','')!='']
     if fractions:
-      # Zero is a discrete category; positive fractions use explicit unequal-width bins.
       bins=[0,0.1,0.5,1,5,10,25,50,75,100]
       labels=['0','>0–0.1','>0.1–0.5','>0.5–1','>1–5','>5–10','>10–25','>25–50','>50–75','>75–100']
       counts=[sum(v==0 for v in fractions)]
@@ -133,7 +130,6 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in rows}):
     else:
       ax.axis('off');ax.text(.5,.5,'No samples with sufficient junction coverage',ha='center',va='center',wrap=True,transform=ax.transAxes);ax.set_title(gene.upper()+' | n=0')
   fig.suptitle(dataset+' | '+tissue+' — cryptic splicing');fig.savefig(out/f'{dataset}_{tissue}_splicing_histogram.png',dpi=170);plt.close(fig)
-# Link RNA samples to TDP-43 pathology using the RNA metadata subject ID and the same tissue region. An exact pathology sample ID is preferred. Subject + region matches may represent different specimens and are labelled accordingly.
 def canonical_pathology_tissue(value):
   text=re.sub(r'[^a-z0-9]+',' ',str(value).lower()).strip()
   if 'cerebell' in text: return 'Cerebellum'
@@ -201,15 +197,12 @@ linkfields=['dataset','tissue','original_tissue','sample','metadata_sample_id','
 write('tdp43_pathology_sample_matches.tsv',linked,linkfields)
 audit=Counter((r['tissue'],r['pathology_match']) for r in linked)
 write('tdp43_match_summary.tsv',[dict(tissue=t,match_status=status,n=n) for (t,status),n in sorted(audit.items())],['tissue','match_status','n'])
-# Select one sample per subject, tissue, gene and pathology-score type.
-# Among eligible repeats, retain the sample with greatest competing-junction depth; ties use sample ID. This avoids counting a subject more than once per panel.
 summary=[]; selected_samples=[]
 markers=[('unc13a','UNC13A','#487895'),('stmn2','STMN2','#df8855'),('synj2','SYNJ2','#9d72af'),('phf2','PHF2','#c6a345')]
 def event_reads(r,g):
  if g=='unc13a': return int(r['unc13a_128_reads'])+int(r['unc13a_178_reads'])
  return int(r[g+'_cryptic_reads'])
-# Correlation of subject-level measurements with ordered pTDP-43 categories.
-# Spearman treats Absent < Sparse < Moderate < Frequent as ordered labels.
+# Spearman: CE measures vs ordered pTDP-43 grade (one sample per subject).
 ordinal_correlations=[]
 def ordinal_stats(values,labels):
   if len(values)<3 or len(set(values))<2 or len(set(labels))<2: return None,None
@@ -237,7 +230,6 @@ for tissue in sorted({r['tissue'] for r in linked}):
       if r.get(gene+'_cryptic_fraction','')!='': candidates[r['subject_id']].append(r)
     selected[gene]=[]
     for subject,rr in sorted(candidates.items()):
-      # Do not silently pick between conflicting pathology groups.
       if len({r['tdp43_'+cell] for r in rr})!=1:
         issues.append([subject,f'conflicting {cell} pathology scores for {tissue}; excluded for {gene}']);continue
       chosen=sorted(rr,key=lambda r:(-int(r[gene+'_junction_depth']),r['sample']))[0]
@@ -285,9 +277,7 @@ for tissue in sorted({r['tissue'] for r in linked}):
   fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_combined_detection.png',dpi=170,bbox_inches='tight');plt.close(fig)
 write('tdp43_selected_subject_samples.tsv',selected_samples,['tissue','original_tissue','cell_type','gene','subject_id','sample','category','junction_depth','pathology_match','candidate_samples'])
 write('tdp43_mean_cryptic_reads.tsv',summary,['tissue','cell_type','category','gene','n','mean_cryptic_reads','sum_cryptic_reads'])
-# Brown-style exploratory burden: standardize each gene within dataset/tissue
-# using neuronal pTDP-43 absent samples (iPSC: all samples); sum only complete event profiles: two for Answer ALS iPSC motor neurons, four otherwise.
-# These cohort-derived scores are descriptive, not a held-out prediction model. Means and sample SDs are exported for audit.
+# Exploratory TDP-43 LOF burden z-scores.
 genes=['unc13a','stmn2','synj2','phf2']
 reference=[]; score_rows=[]
 def score_fraction(r,gene):
@@ -328,15 +318,11 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in rows}):
 write('tdp43_lof_zscore_reference.tsv',reference,['dataset','tissue','gene','reference_group','n_reference','mean_fraction','sd_fraction','status'])
 score_fields=['dataset','tissue','original_tissue','sample','subject_id','pathology_match','tdp43_neuronal','tdp43_glial']+[x for g in genes for x in (g+'_junction_depth',g+'_cryptic_fraction',g+'_z')]+['reference_group','score_panel','panel_size','n_events','missing_events','tdp43_lof_zsum','tdp43_lof_zmean','score_status']
 write('tdp43_lof_zscores.tsv',score_rows,score_fields)
-# Show the score distribution across all samples and by neuronal pathology.
-# Each point is an RNA sample; multiple samples may come from one subject.
 import random
 rng=random.Random(43)
 for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
   cohort=[r for r in score_rows if r['dataset']==dataset and r['tissue']==tissue]
   complete=[r for r in cohort if r['score_status'] in ('complete','partial')]
-  # STMN2 uses every sample with a valid STMN2 Z score, independently of
-  # whether the other panel events are measurable.
   stmn=[r for r in cohort if r['stmn2_z']!='']
   fig_st,ax_st=plt.subplots(1,2,figsize=(11,4.5),constrained_layout=True)
   if stmn:
@@ -358,9 +344,6 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
   ref_label='all-sample reference' if dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron' else 'neuronal pTDP-43 absent reference'
   fig_st.suptitle(dataset+' | '+tissue+' — STMN2 ('+ref_label+')')
   fig_st.savefig(out/f'{dataset}_{tissue}_stmn2_zscore.png',dpi=170);plt.close(fig_st)
-  # Two views of identical scores: a readable central range and the full range.
-  # Limits are determined per tissue using the 2.5th and 97.5th percentiles,
-  # with zero included. Box statistics always use all observations.
   vals=[r['tdp43_lof_zmean'] for r in complete]
   ipsc=dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron'
   if vals:
@@ -401,10 +384,7 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
     fig.suptitle(dataset+' | '+tissue+' — available-event cryptic burden ('+reference+')',fontsize=11)
     suffix='_full_range' if full else ''
     fig.savefig(out/f'{dataset}_{tissue}_tdp43_lof_zscore{suffix}.png',dpi=170);plt.close(fig)
-# Compare cryptic junction fraction and cryptic RPM against ordered pTDP-43.
-# RPM_TOTALS optional TSV original_tissue, sample, mapped_reads. Otherwise
-# use flagstat primary + supplementary (samtools view -F 0x100 convention).
-# Missing or invalid denominators are audited.
+# Cryptic fraction and RPM vs pTDP-43 grade.
 rpm_file=os.environ.get('RPM_TOTALS','')
 rpm_index={}; rpm_errors=[]
 if rpm_file:
@@ -420,9 +400,6 @@ if rpm_file:
       if not math.isfinite(value) or value<=0: raise ValueError('mapped_reads must be finite and positive for '+str(key))
       rpm_index[key]=value
 else:
-  # Match existing QTL convention: samtools view -F 0x100 -c counts
-  # primary plus supplementary records, excluding secondary alignments.
-  # samtools flagstat reports primary and supplementary separately.
   for item in linked:
     key=(item['original_tissue'],item['sample'])
     if key in rpm_index: continue
@@ -447,7 +424,6 @@ for sel in selected_samples:
   crypt=event_reads(r,g)
   corr_input.append(dict(tissue=sel['tissue'],cell_type=cell,gene=g.upper(),subject_id=sel['subject_id'],sample=sel['sample'],original_tissue=sel['original_tissue'],pathology_match=sel['pathology_match'],category=sel['category'],junction_depth=sel['junction_depth'],cryptic_reads=crypt,cryptic_fraction=float(r[g+'_cryptic_fraction']),mapped_reads=denom if denom is not None else '',cryptic_rpm=crypt*1e6/denom if denom is not None else '',rpm_status=('provided_table' if rpm_file else 'flagstat_primary_plus_supplementary') if denom is not None else 'missing_denominator'))
 write('psi_rpm_subjects.tsv',corr_input,['tissue','cell_type','gene','subject_id','sample','original_tissue','pathology_match','category','junction_depth','cryptic_reads','cryptic_fraction','mapped_reads','cryptic_rpm','rpm_status'])
-# RPM means computed from the same event-selected subjects with valid library totals.
 rpm_summary=[]
 for tissue,cell in sorted({(r['tissue'],r['cell_type']) for r in corr_input}):
   fig,ax=plt.subplots(figsize=(12,8));fig.subplots_adjust(bottom=.39);width=.15
@@ -472,7 +448,6 @@ write('tdp43_ordinal_correlations.tsv',ordinal_correlations,['tissue','cell_type
 for tissue,cell,gene in sorted({(r['tissue'],r['cell_type'],r['gene']) for r in corr_input}):
   group=[r for r in corr_input if r['tissue']==tissue and r['cell_type']==cell and r['gene']==gene]
   paired=[r for r in group if r['cryptic_rpm']!='']
-  # Paired samples ensure a fair within-sample comparison of the correlations.
   for measure in ('cryptic_fraction','cryptic_rpm'):
     values=[r[measure] for r in paired]; labels=[order[r['category']] for r in paired]
     rho,pvalue=('', '')
@@ -506,10 +481,7 @@ with (out/'issues.tsv').open('w') as f:
 print('Output:',out,'samples:',len(rows),'issues:',len(issues),'minimum circ reads:',mincirc,'minimum competing junction reads:',minj)
 PYTHON
 
-# Regression inputs: three clean tables (Target ALS samples only).
-#   1. ce_usage_matrix.tsv  rows = samples, columns = CE usage % (NA if < MIN_JUNCTION_READS reads)
-#   2. CE.bed               BED6 (chrom, 0-based start, end, name, score, strand) of the cryptic junctions, hg38; UCSC-ready
-#   3. samplesheet.tsv      one row per sample: IDs, tissue, diagnosis, covariates, pTDP-43 grades
+# Regression inputs: ce_usage_matrix.tsv (CE usage %), CE.bed (hg38 BED6), samplesheet.tsv.
 export COVARIATES="${COVARIATES:-$TARGET_ROOT/QTL/covariates.tsv}"
 export PREP_OUTDIR="${PREP_OUTDIR:-$OUTDIR/regression_inputs}"
 python - <<'PREP_TABLES'
@@ -522,7 +494,6 @@ def clean(v): return v if v not in ('','nan','NaN','NA','None') else 'NA'
 key=lambda s: s.replace('-','_').upper()
 genes=['unc13a','stmn2','synj2','phf2']
 rows=[r for r in read(root/'sample_cryptic_splicing.tsv') if r['dataset']=='target_ALS' and r['junction_status']=='ok']
-# A sample can sit in two folders whose names differ only by case (e.g. Cervical_spinal_cord); keep one copy if identical.
 seen={}; uniq=[]
 for r in rows:
   vals={k:v for k,v in r.items() if k!='original_tissue'}
@@ -531,17 +502,14 @@ for r in rows:
     print('Dropped identical duplicate sample:',r['sample'],'('+r['original_tissue']+')'); continue
   seen[r['sample']]=vals; uniq.append(r)
 rows=uniq
-# 1. CE usage matrix (% of competing junction reads).
 with (out/'ce_usage_matrix.tsv').open('w',newline='') as f:
   w=csv.writer(f,delimiter='\t',lineterminator='\n'); w.writerow(['sample_id']+[g.upper() for g in genes])
   for r in rows: w.writerow([r['sample']]+[('%.4f'%(100*float(r[g+'_cryptic_fraction']))) if r[g+'_cryptic_fraction']!='' else 'NA' for g in genes])
-# 2. CE.bed: .junc coordinates are already BED intron coordinates (0-based start, exclusive end).
 bed=[('chr19',17642541,17642844,'UNC13A_CE_128','-'),('chr19',17642591,17642844,'UNC13A_CE_178','-'),
      ('chr8',79611214,79616821,'STMN2_CE','+'),('chr6',158017290,158019983,'SYNJ2_CE','+'),('chr9',93660560,93661347,'PHF2_CE','+')]
 with (out/'CE.bed').open('w') as f:
   f.write('track name="TDP43_CE_junctions" description="TDP-43 cryptic exon splice junctions (hg38)" visibility=pack\n')
   for c,s,e,n,st in sorted(bed): f.write(f'{c}\t{s}\t{e}\t{n}\t0\t{st}\n')
-# 3. Samplesheet: grades from tdp43_lof_zscores.tsv; diagnosis/covariates from covariates.tsv.
 path={r['sample']:r for r in read(root/'tdp43_lof_zscores.tsv') if r['dataset']=='target_ALS'}
 cov_rows=read(os.environ['COVARIATES']); by_sample={key(r['externalsampleid']):r for r in cov_rows}
 by_subject={}
@@ -559,7 +527,7 @@ with (out/'samplesheet.tsv').open('w',newline='') as f:
 print('Regression inputs:',out,'| samples:',len(rows),'| samples without covariates:',miss)
 PREP_TABLES
 
-# Matched LeafViz plots: reuse the original R plotting code with .junc fractions.
+# Matched LeafViz plots.
 export PLOT_SCRIPT="${PLOT_SCRIPT:-$HOME/donglab/pipelines/scripts/QTL/plot_sQTL_leafviz_PSI.R}"
 export PLOT_OUTDIR="${PLOT_OUTDIR:-$OUTDIR/leafviz_tdp43}"
 mkdir -p "$PLOT_OUTDIR"
@@ -590,7 +558,6 @@ with (out/'matched_leafviz_input.tsv').open('w',newline='') as f:
    count=int(r[col]); w.writerow(dict(tissue=s['tissue'],cell_type=cell,gene=gene.upper(),group=s['category'],subject=s['subject_id'],sample=s['sample'],original_tissue=s['original_tissue'],chrom=chrom,strand=strand,start=start,end=end+1,reads=count,depth=depth,fraction=count/depth))
 print('Prepared matched LeafViz input:',out/'matched_leafviz_input.tsv')
 MATCHED_DATA
-# Switch to a clean R module environment after all Python work is finished.
 module purge
 module load R
 Rscript - <<'MATCHED_R'
@@ -600,7 +567,6 @@ x <- read.delim(infile,check.names=FALSE,stringsAsFactors=FALSE)
 source_lines <- readLines(Sys.getenv('PLOT_SCRIPT'),warn=FALSE)
 start <- grep('^# GTF annotation and local exon model\\.',source_lines)
 if (length(start)!=1) stop('Original LeafViz plotting section not found uniquely; check plot_sQTL_leafviz_PSI.R version')
-# Include the existing GTF annotation, coordinate compression, panels, and exports.
 plot_code <- paste(source_lines[start:length(source_lines)],collapse='\n')
 plot_code <- gsub('Original junction PSI (%)','Mean competing-junction fraction (%)',plot_code,fixed=TRUE)
 plot_code <- gsub('Neuronal TDP43 score','pTDP43 score',plot_code,fixed=TRUE)
@@ -624,143 +590,44 @@ for (i in seq_len(nrow(keys))) {
  eval(parse(text=plot_code),envir=environment())
 }
 MATCHED_R
-
-# Simple per-tissue CE regression (no cross-validation, no model selection), from the 3 regression input files above.
-# One ordinal regression (MASS::polr; plain logistic if a tissue has only 2 grades) per tissue x pathology (neuronal, glial):
-#   - each CE alone:     grade ~ CE usage %
-#   - all CEs together:  grade ~ UNC13A % + STMN2 % + SYNJ2 % + PHF2 %   (people with a value for every CE)
-# Inputs:  $PREP_OUTDIR/{ce_usage_matrix.tsv, samplesheet.tsv, CE.bed}
-# Outputs: $OUTDIR/CE_regression_results_all_tissues.tsv, $OUTDIR/CE_regression_subject_counts_all_tissues.tsv,
-#          $OUTDIR/<tissue>/ with that tissue's tables, CE_usage_by_grade_<cell>.png and odds_ratios_<cell>.png
-export CE_REG_PATHOLOGY_MATCHES="${CE_REG_PATHOLOGY_MATCHES:-exact_sample,subject_tissue_different_specimen}"
-# Filters are OFF for now. To turn them back on, uncomment these 2 lines and the 2 lines marked "FILTER (off)" in the R code.
-# export MIN_SUBJECTS="${MIN_SUBJECTS:-20}"     # fewest subjects (with a value) needed to fit a model
-# export MIN_NONZERO="${MIN_NONZERO:-5}"        # fewest subjects with usage > 0 needed to use a CE
+# CE linear regression per tissue x neuronal/glial: grade(0-3) = b0 + b1*UNC13A% + b2*STMN2% + b3*SYNJ2% + b4*PHF2% (lm).
+# Reads $PREP_OUTDIR/{ce_usage_matrix.tsv,samplesheet.tsv,CE.bed}; one sample per subject; complete cases.
+# Writes to $OUTDIR: CE_linear_regression_betas.tsv, _models.tsv, _<tissue>_<cell>.png. Filters (MIN_SUBJECTS) off.
+export CE_REG_MATCHES="${CE_REG_MATCHES:-exact_sample,subject_tissue_different_specimen}"
 Rscript - <<'CE_REGRESSION'
-suppressPackageStartupMessages(library(MASS))
-IN  <- Sys.getenv("PREP_OUTDIR"); OUT <- Sys.getenv("OUTDIR")
-MATCHES <- strsplit(Sys.getenv("CE_REG_PATHOLOGY_MATCHES"), ",")[[1]]
-# MIN_N <- as.integer(Sys.getenv("MIN_SUBJECTS")); MIN_NZ <- as.integer(Sys.getenv("MIN_NONZERO"))   # filters off
-grades <- c("Absent", "Sparse", "Moderate", "Frequent")
-
-# ---- read the 3 input files
-usage <- read.delim(file.path(IN, "ce_usage_matrix.tsv"), check.names = FALSE, na.strings = c("", "NA"), stringsAsFactors = FALSE)
-sheet <- read.delim(file.path(IN, "samplesheet.tsv"), check.names = FALSE, na.strings = c("", "NA"), stringsAsFactors = FALSE)
-bed   <- read.delim(file.path(IN, "CE.bed"), header = FALSE, comment.char = "", stringsAsFactors = FALSE,
-                    col.names = c("chrom", "start", "end", "name", "score", "strand"))
-bed   <- bed[!grepl("^(track|browser|#)", bed$chrom), ]
-
-# CEs to model = genes named in CE.bed (UNC13A_CE_128 and UNC13A_CE_178 are one column, UNC13A, in the matrix).
-bed$gene <- sub("_CE.*$", "", bed$name)
-ces <- unique(bed$gene)
-miss <- setdiff(ces, names(usage)); if (length(miss)) stop("CE.bed genes missing from ce_usage_matrix.tsv: ", paste(miss, collapse = ", "))
-coords <- tapply(paste0(bed$chrom, ":", bed$start, "-", bed$end), bed$gene, paste, collapse = ";")
-
-x <- merge(sheet, usage[c("sample_id", ces)], by = "sample_id")
-x <- x[x$pathology_match %in% MATCHES & !is.na(x$subject_id), ]
-message(nrow(x), " samples with usable pathology (", paste(MATCHES, collapse = ", "), ")")
-
-# ---- fit one ordinal model and return one row per CE term
-fit_one <- function(d, terms, tissue, cell, model) {
-  f <- as.formula(paste("grade ~", paste(terms, collapse = " + ")))
-  # 3+ grades present: ordinal (polr). Only 2 grades present: plain logistic regression (glm).
-  two <- nlevels(d$grade) == 2
-  m <- tryCatch(if (two) glm(f, data = transform(d, grade = as.integer(grade) - 1L), family = binomial) else polr(f, data = d, Hess = TRUE),
-                error = function(e) NULL)
-  if (is.null(m)) return(data.frame(tissue = tissue, pathology = cell, model = model, ce = terms, n_subjects = nrow(d), regression = NA,
-                                    odds_ratio_per_pct = NA, ci_low = NA, ci_high = NA, p_value = NA, status = "fit_failed"))
-  # A CE with no variation (e.g. everyone at 0%) or one that duplicates another gets no coefficient: report it as not estimable.
-  co <- tryCatch(coef(summary(m)), error = function(e) NULL)
-  ok <- if (is.null(co)) rep(FALSE, length(terms)) else terms %in% rownames(co)
-  b <- se <- rep(NA_real_, length(terms))
-  if (any(ok)) { b[ok] <- co[terms[ok], 1]; se[ok] <- co[terms[ok], 2] }
-  data.frame(tissue = tissue, pathology = cell, model = model, ce = terms, n_subjects = nrow(d),
-             regression = if (two) paste0("logistic: ", paste(levels(d$grade), collapse = " vs ")) else "ordinal",
-             odds_ratio_per_pct = exp(b), ci_low = exp(b - 1.96 * se), ci_high = exp(b + 1.96 * se),
-             p_value = 2 * pnorm(-abs(b / se)), status = ifelse(ok & is.finite(se), "ok", "not_estimable"))
+IN <- Sys.getenv("PREP_OUTDIR"); OUT <- Sys.getenv("OUTDIR"); G <- c("Absent","Sparse","Moderate","Frequent")
+rd <- function(f, ...) read.delim(file.path(IN, f), check.names = FALSE, na.strings = c("","NA"), stringsAsFactors = FALSE, ...)
+bed <- rd("CE.bed", header = FALSE, comment.char = ""); ces <- unique(sub("_CE.*$", "", bed[!grepl("^track", bed[[1]]), 4]))
+x <- merge(rd("samplesheet.tsv"), rd("ce_usage_matrix.tsv")[c("sample_id", ces)], by = "sample_id")
+x <- x[x$pathology_match %in% strsplit(Sys.getenv("CE_REG_MATCHES"), ",")[[1]] & !is.na(x$subject_id), ]
+B <- M <- list()
+for (cell in c("neuronal","glial")) for (t in sort(unique(x$tissue))) {
+  gc <- paste0("ptdp43_grade_", cell); d <- x[x$tissue == t & x[[gc]] %in% G, ]
+  d <- d[!tapply(d[[gc]], d$subject_id, function(v) length(unique(v)) > 1)[d$subject_id], ]   # drop subjects with conflicting grades
+  d <- d[order(d$subject_id, -rowSums(!is.na(d[ces])), d$sample_id), ]; d <- d[!duplicated(d$subject_id), ]
+  d <- d[complete.cases(d[ces]), ]; d$grade <- match(d[[gc]], G) - 1
+  # if (nrow(d) < 20) next   # MIN_SUBJECTS filter (off)
+  m <- if (nrow(d) > length(ces) + 1) lm(reformulate(ces, "grade"), d); s <- if (!is.null(m)) summary(m)
+  co <- if (!is.null(m)) coef(s); ci <- if (!is.null(m)) suppressWarnings(confint(m))
+  for (g in ces) { e <- !is.null(co) && g %in% rownames(co)   # no beta if a CE has no variation
+    B[[length(B)+1]] <- data.frame(tissue = t, pathology = cell, ce = g, n_subjects = nrow(d), n_nonzero = sum(d[[g]] > 0),
+      beta = if (e) co[g,1] else NA, se = if (e) co[g,2] else NA, ci_low = if (e) ci[g,1] else NA, ci_high = if (e) ci[g,2] else NA,
+      p_value = if (e) co[g,4] else NA, status = if (e) "ok" else "not_estimable") }
+  f <- if (!is.null(m)) s$fstatistic
+  M[[length(M)+1]] <- data.frame(tissue = t, pathology = cell, n_subjects = nrow(d), setNames(as.list(tabulate(d$grade + 1, 4)), paste0("n_", tolower(G))),
+    intercept = if (!is.null(co)) co[1,1] else NA, r_squared = if (!is.null(m)) s$r.squared else NA,
+    model_p_value = if (!is.null(f)) pf(f[1], f[2], f[3], lower.tail = FALSE) else NA)
 }
-
-res <- list(); counts <- list(); dsets <- list()
-for (cell in c("neuronal", "glial")) {
-  gcol <- paste0("ptdp43_grade_", cell)
-  for (tissue in sort(unique(x$tissue))) {
-    d <- x[x$tissue == tissue & x[[gcol]] %in% grades, ]
-    if (!nrow(d)) next
-    # One sample per subject: drop subjects whose samples disagree on grade; else keep the sample with most CEs measured.
-    bad <- tapply(d[[gcol]], d$subject_id, function(v) length(unique(v)) > 1)
-    d <- d[!bad[d$subject_id], ]
-    d <- d[order(d$subject_id, -rowSums(!is.na(d[ces])), d$sample_id), ]
-    d <- d[!duplicated(d$subject_id), ]
-    d$grade <- factor(d[[gcol]], levels = grades, ordered = TRUE)
-    d$grade <- droplevels(d$grade)
-    dsets[[paste(tissue, cell)]] <- d
-    counts[[length(counts) + 1]] <- data.frame(tissue = tissue, pathology = cell, t(as.matrix(table(factor(d[[gcol]], levels = grades)))))
-
-    # FILTER (off): usable <- ces[sapply(ces, function(g) sum(!is.na(d[[g]])) >= MIN_N && sum(d[[g]] > 0, na.rm = TRUE) >= MIN_NZ)]
-    usable <- ces[sapply(ces, function(g) sum(!is.na(d[[g]])) > 0)]   # no filter: any CE with at least one value
-    if (nlevels(d$grade) < 2) next
-    for (g in ces) {   # each CE alone
-      dd <- d[!is.na(d[[g]]), ]
-      if (!(g %in% usable) || nlevels(droplevels(dd$grade)) < 2) {
-        res[[length(res) + 1]] <- data.frame(tissue = tissue, pathology = cell, model = "single", ce = g, n_subjects = nrow(dd), regression = NA,
-          odds_ratio_per_pct = NA, ci_low = NA, ci_high = NA, p_value = NA, status = "no_values_or_one_grade")
-        next }
-      dd$grade <- droplevels(dd$grade)
-      res[[length(res) + 1]] <- fit_one(dd, g, tissue, cell, "single")
-    }
-    if (length(usable) >= 2) {   # all usable CEs together, complete cases only
-      dd <- d[complete.cases(d[usable]), ]; dd$grade <- droplevels(dd$grade)
-      # FILTER (off): if (nrow(dd) >= MIN_N && nlevels(dd$grade) >= 2) res[[length(res) + 1]] <- fit_one(dd, usable, tissue, cell, "all_together")
-      if (nrow(dd) > 0 && nlevels(dd$grade) >= 2) res[[length(res) + 1]] <- fit_one(dd, usable, tissue, cell, "all_together")
-    }
-  }
-}
-res <- do.call(rbind, res); res$ce_coordinates <- coords[res$ce]
-counts <- do.call(rbind, counts)
-wt <- function(df, f) write.table(df, f, sep = "\t", quote = FALSE, row.names = FALSE, na = "NA")
-wt(res, file.path(OUT, "CE_regression_results_all_tissues.tsv"))
-wt(counts, file.path(OUT, "CE_regression_subject_counts_all_tissues.tsv"))
-
-# ---- one folder per tissue: its tables + plots
-fmt <- function(r) if (nrow(r) && r$status[1] == "ok") sprintf("OR %.2f, p = %.2g, n = %d", r$odds_ratio_per_pct[1], r$p_value[1], r$n_subjects[1]) else "not fit"
-for (tissue in sort(unique(c(res$tissue, counts$tissue)))) {
-  tdir <- file.path(OUT, tissue); dir.create(tdir, showWarnings = FALSE, recursive = TRUE)
-  wt(res[res$tissue == tissue, ], file.path(tdir, "CE_regression_results.tsv"))
-  wt(counts[counts$tissue == tissue, ], file.path(tdir, "CE_regression_subject_counts.tsv"))
-  for (cell in c("neuronal", "glial")) {
-    d <- dsets[[paste(tissue, cell)]]; if (is.null(d)) next
-    # Plot 1: CE usage % by pTDP-43 grade, one panel per CE (box + each person as a dot), single-CE model stats in the title.
-    png(file.path(tdir, paste0("CE_usage_by_grade_", cell, ".png")), width = 1000 * length(ces) / 2, height = 1000, res = 150)
-    par(mfrow = c(2, ceiling(length(ces) / 2)), mar = c(4, 4, 4, 1), oma = c(0, 0, 2, 0))
-    for (g in ces) {
-      v <- d[[g]]   # CE usage %
-      grp <- factor(d[[paste0("ptdp43_grade_", cell)]], levels = grades)
-      r <- res[res$tissue == tissue & res$pathology == cell & res$model == "single" & res$ce == g, ]
-      if (all(is.na(v))) { plot.new(); title(main = paste0(g, "\nno values")); next }
-      boxplot(v ~ grp, outline = FALSE, col = "grey90", border = "grey40", xlab = paste(cell, "pTDP-43"), ylab = "CE usage (%)",
-              ylim = range(v, na.rm = TRUE), main = paste0(g, "\n", fmt(r)), cex.main = 0.9)
-      ok <- !is.na(v); stripchart(v[ok] ~ grp[ok], vertical = TRUE, method = "jitter", jitter = 0.15, pch = 16,
-                                  col = adjustcolor("#2a6fdb", 0.6), add = TRUE, cex = 0.7)
-    }
-    mtext(paste(tissue, "|", cell, "pTDP-43 | one dot = one person"), outer = TRUE, font = 2)
-    dev.off()
-    # Plot 2: odds ratio per 1% usage with 95% CI, single vs all-together models.
-    r <- res[res$tissue == tissue & res$pathology == cell & res$status == "ok" & is.finite(res$ci_low) & is.finite(res$ci_high), ]
-    if (!nrow(r)) next
-    r <- r[order(r$ce, r$model), ]; yy <- rev(seq_len(nrow(r)))
-    png(file.path(tdir, paste0("odds_ratios_", cell, ".png")), width = 1200, height = 250 + 90 * nrow(r), res = 150)
-    par(mar = c(4, 12, 3, 1))
-    xl <- range(c(r$ci_low, r$ci_high, 1)); 
-    plot(r$odds_ratio_per_pct, yy, log = "x", xlim = xl, ylim = c(0.5, nrow(r) + 0.5), yaxt = "n", pch = ifelse(r$model == "single", 16, 17),
-         col = ifelse(r$p_value < 0.05, "#c0392b", "grey30"), xlab = "Odds ratio per +1% CE usage (log scale)", ylab = "",
-         main = paste(tissue, "|", cell, "pTDP-43"))
-    segments(r$ci_low, yy, r$ci_high, yy, col = ifelse(r$p_value < 0.05, "#c0392b", "grey30"))
-    abline(v = 1, lty = 2)
-    axis(2, at = yy, labels = paste0(r$ce, ifelse(r$model == "single", " (alone)", " (together)")), las = 1, cex.axis = 0.8)
-    legend("bottomright", c("alone", "together", "p < 0.05"), pch = c(16, 17, 15), col = c("grey30", "grey30", "#c0392b"), bty = "n", cex = 0.7)
-    dev.off()
-  }
-}
-message("Wrote results to ", OUT, " (one folder per tissue)")
-print(res[c("tissue", "pathology", "model", "ce", "n_subjects", "odds_ratio_per_pct", "p_value", "status")], digits = 3, row.names = FALSE)
+B <- do.call(rbind, B); M <- do.call(rbind, M)
+for (k in c("betas","models")) write.table(get(toupper(substr(k,1,1))), file.path(OUT, paste0("CE_linear_regression_", k, ".tsv")), sep = "\t", quote = FALSE, row.names = FALSE)
+for (i in seq_len(nrow(M))) { r <- B[B$tissue == M$tissue[i] & B$pathology == M$pathology[i] & B$status == "ok", ]; if (!nrow(r)) next
+  y <- rev(seq_len(nrow(r))); cl <- ifelse(r$p_value < 0.05, "#c0392b", "grey30"); xr <- range(c(r$ci_low, r$ci_high, 0))
+  png(file.path(OUT, paste0("CE_linear_regression_", M$tissue[i], "_", M$pathology[i], ".png")), 1200, 300 + 110 * nrow(r), res = 150)
+  par(mar = c(4.5, 7, 4, 1))
+  plot(r$beta, y, xlim = xr + c(0, 0.3 * diff(xr)), ylim = c(0.5, nrow(r) + 0.5), yaxt = "n", pch = 16, col = cl, ylab = "",
+       xlab = "Beta: change in pTDP-43 grade per +1% CE usage", cex.main = 0.85,
+       main = sprintf("%s | %s pTDP-43\ngrade ~ %s   (n = %d, R^2 = %.2f)", M$tissue[i], M$pathology[i], paste(ces, collapse = " + "), M$n_subjects[i], M$r_squared[i]))
+  segments(r$ci_low, y, r$ci_high, y, col = cl); abline(v = 0, lty = 2); axis(2, y, r$ce, las = 1)
+  text(r$ci_high, y, sprintf("  p = %.2g", r$p_value), pos = 4, cex = 0.7, xpd = TRUE); dev.off() }
+print(B[c("tissue","pathology","ce","n_subjects","beta","p_value","status")], digits = 3, row.names = FALSE)
 CE_REGRESSION
