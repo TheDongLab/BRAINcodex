@@ -506,6 +506,54 @@ with (out/'issues.tsv').open('w') as f:
 print('Output:',out,'samples:',len(rows),'issues:',len(issues),'minimum circ reads:',mincirc,'minimum competing junction reads:',minj)
 PYTHON
 
+# Regression inputs: three clean tables (Target ALS samples only).
+#   1. ce_usage_matrix.tsv  rows = samples, columns = CE usage % (NA if < MIN_JUNCTION_READS reads)
+#   2. CE.bed               BED6 (chrom, 0-based start, end, name, score, strand) of the cryptic junctions, hg38; UCSC-ready
+#   3. samplesheet.tsv      one row per sample: IDs, tissue, diagnosis, covariates, pTDP-43 grades
+export COVARIATES="${COVARIATES:-$TARGET_ROOT/QTL/covariates.tsv}"
+export PREP_OUTDIR="${PREP_OUTDIR:-$OUTDIR/regression_inputs}"
+python - <<'PREP_TABLES'
+import csv, os
+from pathlib import Path
+root=Path(os.environ['OUTDIR']); out=Path(os.environ['PREP_OUTDIR']); out.mkdir(parents=True,exist_ok=True)
+def read(path):
+  with open(path,newline='') as f: return [{k.strip():(v or '').strip() for k,v in r.items() if k} for r in csv.DictReader(f,delimiter='\t')]
+def clean(v): return v if v not in ('','nan','NaN','NA','None') else 'NA'
+key=lambda s: s.replace('-','_').upper()
+genes=['unc13a','stmn2','synj2','phf2']
+rows=[r for r in read(root/'sample_cryptic_splicing.tsv') if r['dataset']=='target_ALS' and r['junction_status']=='ok']
+seen=set()
+for r in rows:
+  if r['sample'] in seen: raise SystemExit('Duplicate sample ID in sample_cryptic_splicing.tsv: '+r['sample'])
+  seen.add(r['sample'])
+# 1. CE usage matrix (% of competing junction reads).
+with (out/'ce_usage_matrix.tsv').open('w',newline='') as f:
+  w=csv.writer(f,delimiter='\t',lineterminator='\n'); w.writerow(['sample_id']+[g.upper() for g in genes])
+  for r in rows: w.writerow([r['sample']]+[('%.4f'%(100*float(r[g+'_cryptic_fraction']))) if r[g+'_cryptic_fraction']!='' else 'NA' for g in genes])
+# 2. CE.bed: .junc coordinates are already BED intron coordinates (0-based start, exclusive end).
+bed=[('chr19',17642541,17642844,'UNC13A_CE_128','-'),('chr19',17642591,17642844,'UNC13A_CE_178','-'),
+     ('chr8',79611214,79616821,'STMN2_CE','+'),('chr6',158017290,158019983,'SYNJ2_CE','+'),('chr9',93660560,93661347,'PHF2_CE','+')]
+with (out/'CE.bed').open('w') as f:
+  f.write('track name="TDP43_CE_junctions" description="TDP-43 cryptic exon splice junctions (hg38)" visibility=pack\n')
+  for c,s,e,n,st in sorted(bed): f.write(f'{c}\t{s}\t{e}\t{n}\t0\t{st}\n')
+# 3. Samplesheet: grades from tdp43_lof_zscores.tsv; diagnosis/covariates from covariates.tsv.
+path={r['sample']:r for r in read(root/'tdp43_lof_zscores.tsv') if r['dataset']=='target_ALS'}
+cov_rows=read(os.environ['COVARIATES']); by_sample={key(r['externalsampleid']):r for r in cov_rows}
+by_subject={}
+for r in cov_rows: by_subject.setdefault(r['externalsubjectid'],r)
+fields=['sample_id','subject_id','tissue','original_tissue','diagnosis','diagnosis_subcategory','sex','age_at_death','post_mortem_interval_in_hours','ptdp43_grade_neuronal','ptdp43_grade_glial','pathology_match']
+miss=0
+with (out/'samplesheet.tsv').open('w',newline='') as f:
+  w=csv.writer(f,delimiter='\t',lineterminator='\n'); w.writerow(fields)
+  for r in rows:
+    p=path.get(r['sample'],{}); c=by_sample.get(key(r['sample']))
+    subj=p.get('subject_id') or (c or {}).get('externalsubjectid','')
+    c=c or by_subject.get(subj,{})
+    if not c: miss+=1
+    w.writerow([clean(x) for x in [r['sample'],subj,r['tissue'],r['original_tissue'],c.get('subject_group',''),c.get('subject_group_subcategory',''),c.get('sex',''),c.get('age_at_death',''),c.get('post_mortem_interval_in_hours',''),p.get('tdp43_neuronal',''),p.get('tdp43_glial',''),p.get('pathology_match','')]])
+print('Regression inputs:',out,'| samples:',len(rows),'| samples without covariates:',miss)
+PREP_TABLES
+
 # Matched LeafViz plots: reuse the original R plotting code with .junc fractions.
 export PLOT_SCRIPT="${PLOT_SCRIPT:-$HOME/donglab/pipelines/scripts/QTL/plot_sQTL_leafviz_PSI.R}"
 export PLOT_OUTDIR="${PLOT_OUTDIR:-$OUTDIR/leafviz_tdp43}"
