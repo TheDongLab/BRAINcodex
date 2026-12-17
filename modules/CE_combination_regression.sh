@@ -266,7 +266,7 @@ oof <- function(d, feats, folds) {
 }
 
 # ---------------------------------------------------------------- per tissue
-availability <- list(); folds_used <- integer(0); cv_rows <- list(); nested_rows <- list(); choice_rows <- list()
+availability <- list(); folds_used <- integer(0); kin_used <- integer(0); cv_rows <- list(); nested_rows <- list(); choice_rows <- list()
 fit_rows <- list(); closed_rows <- list(); score_rows <- list(); summary_rows <- list(); analysis_sets <- list()
 
 for (tissue in sort(unique(x$tissue))) {
@@ -301,7 +301,7 @@ for (tissue in sort(unique(x$tissue))) {
   message(tissue, ": n=", nrow(d), " panel=", availability[[tissue]]$panel, " (", availability[[tissue]]$categories, ")")
   subsets <- make_subsets(panel); analysis_sets[[tissue]] <- d
 
-  kk <- min(K, min(counts)); kin <- min(INNER_K, max(2, floor(min(counts) * (kk - 1) / kk))); folds_used[tissue] <- kk
+  kk <- min(K, min(counts)); kin <- min(INNER_K, max(2, floor(min(counts) * (kk - 1) / kk))); folds_used[tissue] <- kk; kin_used[tissue] <- kin
   set.seed(SEED)
   for (r in seq_len(REPEATS)) {
     folds <- strat_folds(d$y, kk)
@@ -415,36 +415,87 @@ wrap_text <- function(x, cex, frac = .93) unlist(lapply(x, function(s) {   # wra
       out <- c(out, paste0(ind, cur)); cur <- w; ind <- paste0(ind0, "  ") } else cur <- cand }
   c(out, paste0(ind, cur)) }))
 
-# Figure: CV C-index per subset, with nested-CV estimate and a footnote explaining the axes and lines
+# Figure: CV C-index per subset, with nested-CV estimate, a methods subtitle and a footnote explaining the axes and lines
+draw_note <- function(s, line, cex, col) {   # one footnote line; "Red dotted line = x.xxx" is drawn in bold red
+  m <- regexpr("Red dotted line = [0-9.]+", s); x0 <- 0.03
+  w <- function(z) strwidth(z, units = "inches", cex = cex) / par("din")[1]
+  if (m < 0) { mtext(s, side = 1, outer = TRUE, line = line, at = x0, adj = 0, cex = cex, col = col); return(invisible()) }
+  pre <- substr(s, 1, m - 1); bold <- regmatches(s, m); post <- substr(s, m + attr(m, "match.length"), nchar(s))
+  mtext(pre, side = 1, outer = TRUE, line = line, at = x0, adj = 0, cex = cex, col = col)
+  mtext(bold, side = 1, outer = TRUE, line = line, at = x0 + w(pre), adj = 0, cex = cex, col = "#a32d2d", font = 2)
+  mtext(post, side = 1, outer = TRUE, line = line, at = x0 + w(pre) + strwidth(bold, units = "inches", cex = cex, font = 2) / par("din")[1],
+        adj = 0, cex = cex, col = col)
+}
+chips <- function(labels, fills, borders, y_line, cex) {   # a centered row of labelled boxes in the top margin
+  usr <- par("usr"); wid <- strwidth(labels, cex = cex) * 1.25; gap <- diff(usr[1:2]) * .012
+  x <- grconvertX(.5, "ndc", "user") - (sum(wid) + gap * (length(wid) - 1)) / 2
+  yc <- usr[4] + (y_line + .5) * diff(grconvertY(c(0, 1), "lines", "user"))
+  h <- strheight("Ag", cex = cex) * .9
+  for (i in seq_along(labels)) {
+    rect(x, yc - h, x + wid[i], yc + h, col = fills[i], border = borders[i], xpd = NA)
+    text(x + wid[i] / 2, yc, labels[i], cex = cex, col = borders[i], xpd = NA)
+    x <- x + wid[i] + gap
+  }
+}
 for (t in unique(summ$tissue)) {
   s <- summ[summ$tissue == t, ]; s <- s[order(s$c_index_mean), ]
-  nest <- nsum$c_index_mean[nsum$tissue == t]
+  nest <- nsum$c_index_mean[nsum$tissue == t]; nest_sd <- nsum$c_index_sd[nsum$tissue == t]
   fq <- freq[freq$tissue == t, ]; fq <- fq[order(-fq$fraction), ]
-  png(file.path(RESDIR, paste0(t, "_", CELL, "_cv_c_index.png")), width = 1500, height = 1300, res = 170)
+  av <- availability[availability$tissue == t, ]
+  null_c <- s$c_index_mean[s$n_ce == 0]; top_c <- max(s$c_index_mean[s$n_ce > 0])
+  rare <- toupper(genes[unlist(av[paste0("n_nonzero_", genes)]) < MIN_NZ])
+  n_pred <- REPEATS * av$complete_panel
+  png(file.path(RESDIR, paste0(t, "_", CELL, "_cv_c_index.png")), width = 1500, height = 1400, res = 170)
+  sub1 <- paste0(if (IS_BIN) "Binary logistic regression" else "Proportional-odds logistic regression",
+                 " | predictor = cryptic junction ", switch(FEATURE, fraction = "fraction", asinsqrt = "fraction (arcsine-sqrt)", detected = "detected yes/no"),
+                 " (>=", MIN_DEPTH, " reads), z-scored within tissue | ", if (ALS_ONLY) "ALS subjects only" else "all subjects", " | ",
+                 if (length(COVS)) paste0("covariates: ", paste(c(age_at_death = "age", post_mortem_interval_in_hours = "PMI")[COVS] |> (\(a) ifelse(is.na(a), COVS, a))(), collapse = ", ")) else "no covariates")
+  sub2 <- paste0("Stratified ", folds_used[[t]], "-fold CV x ", REPEATS, " repeats | nested CV (inner ", kin_used[[t]], "-fold) for subset selection",
+                 if (length(rare)) paste0(" | ", paste(rare, collapse = ", "), " excluded (nonzero in <", MIN_NZ, " subjects)") else "")
+  cats <- strsplit(av$categories, ", ")[[1]]
+  low <- av$status == "run_low_power"
+  power_lab <- paste0("effective n ", sprintf("%.1f", av$effective_n), " / ", av$predictors_full_model, " params = ",
+                      sprintf("%.1f", av$effective_n_per_predictor), " | ",
+                      if (!low) "adequate" else if (av$smallest_category < 5) "low power (a grade has <5 subjects)" else "low power (<10 per param)")
   notes <- c(
-    paste0("Y axis: each cryptic-exon combination tested (", if (IS_BIN) "logistic regression" else "proportional-odds model", ", ", CELL, " pTDP-43 ", OUT_LAB, "); ",
+    paste0("Y axis: each cryptic-exon combination tested; ",
            if (length(COVS)) paste0("every model also includes ", paste(COVS, collapse = ", "), "; 'null(covariates)' = covariates only, no cryptic exons.")
-           else "'null' = no cryptic exons, guesses from category frequencies."),
-    if (IS_BIN) paste0("X axis: C-index = ROC AUC = fraction of (", sub(" vs ", ", ", OUT_LAB), ") subject pairs that the model ranks in the right order (0.5 = chance, 1 = perfect).")
-    else "X axis: ordinal C-index = fraction of subject pairs with different pathology grades that the model ranks in the right order (0.5 = chance, 1 = perfect).",
-    paste0("Dot = mean over ", REPEATS, " repeats of ", folds_used[[t]], "-fold cross-validation (each repeat: one C-index over every subject's held-out prediction); bar = +/- 1 SD across repeats (fold-split variability, not a full CI)."),
-    if (length(COVS)) "Black dashed line = 0.5, chance. Judge each combination against the null(covariates) row, which shows what the covariates alone achieve."
-    else "Black dashed line = 0.5, chance. The null sits slightly below 0.5, a known cross-validation artifact.",
-    paste0("Red dotted line = ", sprintf("%.3f", nest), ", nested-CV estimate: an inner CV picks the combination using training subjects only, then it is scored on the held-out fold;"),
-    "  this is the honest accuracy of 'choose the best combination', not of one fixed combination.",
-    paste0("  Nested CV picked (bold on the y axis): ", paste0(head(fq$chosen[fq$fraction >= .01], 5), " ", round(100 * head(fq$fraction[fq$fraction >= .01], 5)), "%", collapse = ", "), "."))
+           else "'null' = intercept-only (no cryptic exons; predicts from training-fold grade frequencies)."),
+    if (IS_BIN) paste0("X axis: C-index = ROC AUC on out-of-fold predictions. Each (", sub(" vs ", ", ", OUT_LAB), ") subject pair is ranked by predicted probability:")
+    else "X axis: ordinal C-index on out-of-fold predictions. Each pair with different observed grades is ranked by expected grade sum_k k*P(k):",
+    paste0("  correct order = 1, wrong order = 0, tied prediction = 1/2", if (IS_BIN) "" else "; same-grade pairs excluded",
+           ". C = mean over pairs (0.5 = chance, 1 = perfect)."),
+    paste0("Dot = mean over ", REPEATS, " repeats (each repeat pools all subjects' out-of-fold predictions into one C-index); bar = +/- 1 SD across repeats (partition variability, not a CI)."),
+    paste0("Black dashed line = 0.5, chance. Red dotted line = ", sprintf("%.3f", nest),
+           ", nested-CV estimate of the full 'choose the best combination' procedure; shaded band = +/- 1 SD across repeats.",
+           if (length(COVS)) " Judge each combination against the null(covariates) row." else ""),
+    paste0("Nested CV selection frequency over ", REPEATS * folds_used[[t]], " outer folds (bold = most often): ",
+           paste0(head(fq$chosen[fq$fraction >= .01], 5), " ", round(100 * head(fq$fraction[fq$fraction >= .01], 5)), "%", collapse = ", "), "."),
+    paste0("Delta vs null = row mean C-index minus ", if (length(COVS)) "null(covariates)" else "null", " mean C-index (same folds in every repeat). Failed predictions: ",
+           max(s$failed_predictions), " / ", format(n_pred, big.mark = ","), " per row (worst row)."),
+    paste0("Estimated selection optimism (top dot - nested) = ", sprintf("%.3f", top_c), " - ", sprintf("%.3f", nest), " = ", sprintf("%.3f", top_c - nest), "."))
   notes <- wrap_text(notes, cex = .55)   # wrapped to the image width; the bottom margin grows to fit
-  par(mar = c(4.5, 11, 3, 1), oma = c(length(notes) + .5, 0, 0, 0))
-  y <- seq_len(nrow(s))
+  par(mar = c(4.5, 11, 7.2, 4.5), oma = c(length(notes) + .5, 0, 0, 0))
+  y <- seq_len(nrow(s)); pc <- ifelse(s$n_ce == 0, "grey50", if (IS_BIN) "#7b4ea3" else "#487895")
   plot(s$c_index_mean, y, xlim = range(c(0.4, 1, s$c_index_mean - s$c_index_sd, s$c_index_mean + s$c_index_sd), na.rm = TRUE),
-       yaxt = "n", pch = 19, col = ifelse(s$n_ce == 0, "grey50", if (IS_BIN) "#7b4ea3" else "#487895"), xlab = paste0("Out-of-fold C-index", if (IS_BIN) " (= ROC AUC)" else " (ordinal)", ", mean +/- SD across repeats"), ylab = "")
-  segments(s$c_index_mean - s$c_index_sd, y, s$c_index_mean + s$c_index_sd, y, col = ifelse(s$n_ce == 0, "grey50", if (IS_BIN) "#7b4ea3" else "#487895"))
+       yaxt = "n", type = "n", xlab = paste0("Out-of-fold C-index", if (IS_BIN) " (= ROC AUC)" else " (ordinal)", ", mean +/- SD across repeats"), ylab = "")
+  if (length(nest_sd) && is.finite(nest_sd)) rect(nest - nest_sd, par("usr")[3], nest + nest_sd, par("usr")[4], col = adjustcolor("#c44e52", .13), border = NA)
+  abline(v = .5, lty = 2); abline(v = nest, col = "#c44e52", lty = 3)
+  segments(s$c_index_mean - s$c_index_sd, y, s$c_index_mean + s$c_index_sd, y, col = pc)
+  points(s$c_index_mean, y, pch = 19, col = pc)
   top <- fq$chosen[fq$fraction == max(c(fq$fraction, 0))]   # most-picked combination(s) in nested CV, ties all bold
   axis(2, at = y, labels = FALSE)
   mtext(s$subset, side = 2, at = y, line = 1, las = 1, adj = 1, cex = .8, font = ifelse(s$subset %in% top, 2, 1))
-  abline(v = .5, lty = 2); abline(v = nest, col = "#c44e52", lty = 3)
-  title(paste0(t, " | ", CELL, " pTDP-43 (", OUT_LAB, ") | n=", availability$complete_panel[availability$tissue == t], " subjects"), cex.main = .9)
-  mtext(notes, side = 1, outer = TRUE, line = seq(0.2, by = 1, length.out = length(notes)), at = 0.03, adj = 0, cex = .55, col = "grey25")
+  mtext(ifelse(s$n_ce == 0, "-", sprintf("%+.2f", s$c_index_mean - null_c)), side = 4, at = y, line = .6, las = 1, adj = 0, cex = .7, col = "grey20")
+  mtext(expression(bold(Delta ~ "vs null")), side = 4, at = par("usr")[4], line = .4, las = 1, adj = 0, padj = -.6, cex = .65)
+  mtext(paste0(t, " | ", CELL, " pTDP-43 (", OUT_LAB, ") | n=", av$complete_panel, " subjects"), side = 3, line = 5.6, font = 2, cex = .9, at = grconvertX(.5, "ndc", "user"))
+  mtext(sub1, side = 3, line = 4.3, cex = .55, col = "grey20", at = grconvertX(.5, "ndc", "user"))
+  mtext(sub2, side = 3, line = 3.4, cex = .55, col = "grey20", at = grconvertX(.5, "ndc", "user"))
+  shades <- c("#f2f2f2", "#e3eef8", "#cfe0f1", "#b4cde6"); edges <- c("#555555", "#2c5d8a", "#1f4e79", "#163a5c")
+  k <- length(cats); idx <- if (k <= 4) round(seq(1, 4, length.out = k)) else rep(4, k)
+  chips(c(sub(":", " ", cats), power_lab), c(shades[idx], if (low) "#faeeda" else "#eaf5ec"),
+        c(edges[idx], if (low) "#854f0b" else "#2e7d4f"), y_line = 1.1, cex = .55)
+  for (i in seq_along(notes)) draw_note(notes[i], line = i - .8, cex = .55, col = "grey25")
   dev.off()
 }
 message("Results: ", RESDIR)
