@@ -38,13 +38,15 @@ panel <- function(x, t, main, pc = "#487895") {
     return(invisible())
   }
   s <- s[order(s$c_index_mean), ]
-  nest <- x$nest$c_index_mean[x$nest$tissue == t]
+  nest <- x$nest$c_index_mean[x$nest$tissue == t]; nest_sd <- x$nest$c_index_sd[x$nest$tissue == t]
   fq <- x$freq[x$freq$tissue == t, ]; fq <- fq[order(-fq$fraction), ]
   y <- seq_len(nrow(s)); isnull <- s$n_ce == 0
   lo <- s$c_index_mean - s$c_index_sd; hi <- s$c_index_mean + s$c_index_sd
-  plot(s$c_index_mean, y, xlim = c(0, 1), ylim = c(.5, nrow(s) + .5), yaxt = "n", pch = 19, cex = .8,
-       col = ifelse(isnull, "grey50", pc), xlab = "CV C-index (mean +/- SD)", ylab = "")
+  plot(s$c_index_mean, y, xlim = c(0, 1), ylim = c(.5, nrow(s) + .5), yaxt = "n", type = "n", xlab = "CV C-index (mean +/- SD)", ylab = "")
+  if (length(nest) && length(nest_sd) && is.finite(nest_sd))
+    rect(nest - nest_sd, par("usr")[3], nest + nest_sd, par("usr")[4], col = adjustcolor("#c44e52", .13), border = NA)
   segments(pmax(lo, 0), y, pmin(hi, 1), y, col = ifelse(isnull, "grey50", pc))
+  points(s$c_index_mean, y, pch = 19, cex = .8, col = ifelse(isnull, "grey50", pc))
   top <- fq$chosen[fq$fraction == max(c(fq$fraction, 0))]   # most-picked combination(s) in nested CV, ties all bold
   axis(2, at = y, labels = FALSE)
   mtext(sub("^null.*", "null", s$subset), side = 2, at = y, line = 1, las = 1, adj = 1, cex = .7 * par("cex"),
@@ -54,7 +56,7 @@ panel <- function(x, t, main, pc = "#487895") {
   st <- if (!is.null(sz) && nrow(sz)) sz$status[1] else ""
   title(main, cex.main = .85, line = 1.6)
   mtext(paste0("n=", n, if (st == "run_low_power") " (low power)" else "",
-               " | nested=", if (length(nest)) sprintf("%.2f", nest) else "NA",
+               " | nested=", if (length(nest)) sprintf("%.2f (optimism %.2f)", nest, max(s$c_index_mean[!isnull]) - nest) else "NA",
                " | picked ", if (nrow(fq)) paste0(paste(top, collapse = " / "), " ", round(100 * fq$fraction[1]), "%", if (length(top) > 1) " each" else "") else "NA"),
         side = 3, line = .4, cex = .6)
 }
@@ -66,7 +68,7 @@ for (P in c("neuronal", "glial")) for (t in tissues) {
   if (!have) next
   f <- file.path(D, paste0(t, "_", P, "_all_models.pdf"))
   pdf(f, width = 17, height = 9)
-  leg <- wrap_text("Bold label = combination(s) picked most often by nested CV (ties all bold); blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons; age/sex/PMI only in covariate columns); black dashed = 0.5 (chance); red dotted = nested-CV estimate for 'pick the best combination'", cex = .7)
+  leg <- wrap_text("Bold label = combination(s) picked most often by nested CV (ties all bold); blue = 4-level ordinal, purple = binary; grey = null model (no cryptic exons; age/sex/PMI only in covariate columns); black dashed = 0.5 (chance); red dotted = nested-CV estimate for 'pick the best combination' (shaded band = +/- 1 SD across repeats); optimism = top dot minus nested estimate", cex = .7)
   par(mfrow = c(2, 4), mar = c(4, 9.5, 3.2, 1), oma = c(length(leg) + .5, 2.5, 3, 0))
   for (O in rows) for (i in seq_along(cols)) {
     cc <- cols[[i]]
