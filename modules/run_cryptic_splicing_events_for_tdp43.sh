@@ -599,7 +599,7 @@ IN <- Sys.getenv("PREP_OUTDIR"); OUT <- Sys.getenv("OUTDIR"); G <- c("Absent","S
 rd <- function(f, ...) read.delim(file.path(IN, f), check.names = FALSE, na.strings = c("","NA"), stringsAsFactors = FALSE, ...)
 bed <- rd("CE.bed", header = FALSE, comment.char = ""); ces <- unique(sub("_CE.*$", "", bed[!grepl("^track", bed[[1]]), 4]))
 x <- merge(rd("samplesheet.tsv"), rd("ce_usage_matrix.tsv")[c("sample_id", ces)], by = "sample_id")
-x <- x[x$pathology_match %in% strsplit(Sys.getenv("CE_REG_MATCHES"), ",")[[1]] & !is.na(x$subject_id), ]
+x <- x[x$pathology_match %in% strsplit(Sys.getenv("CE_REG_MATCHES", "exact_sample,subject_tissue_different_specimen"), ",")[[1]] & !is.na(x$subject_id), ]
 B <- M <- list()
 for (cell in c("neuronal","glial")) for (t in sort(unique(x$tissue))) {
   gc <- paste0("ptdp43_grade_", cell); d <- x[x$tissue == t & x[[gc]] %in% G, ]
