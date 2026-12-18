@@ -504,7 +504,10 @@ for r in rows:
 rows=uniq
 with (out/'ce_usage_matrix.tsv').open('w',newline='') as f:
   w=csv.writer(f,delimiter='\t',lineterminator='\n'); w.writerow(['sample_id']+[g.upper() for g in genes])
-  for r in rows: w.writerow([r['sample']]+[('%.4f'%(100*float(r[g+'_cryptic_fraction']))) if r[g+'_cryptic_fraction']!='' else 'NA' for g in genes])
+  # CE usage % = cryptic / (cryptic + canonical) junction reads, from raw counts. NA only if reads < CE_MIN_READS (default 1 = no filter).
+  mr=max(int(os.environ.get('CE_MIN_READS','1')),1)
+  cr=lambda r,g: int(r['unc13a_128_reads'])+int(r['unc13a_178_reads']) if g=='unc13a' else int(r[g+'_cryptic_reads'])
+  for r in rows: w.writerow([r['sample']]+[('%.4f'%(100*cr(r,g)/int(r[g+'_junction_depth']))) if int(r[g+'_junction_depth'] or 0)>=mr else 'NA' for g in genes])
 bed=[('chr19',17642541,17642844,'UNC13A_CE_128','-'),('chr19',17642591,17642844,'UNC13A_CE_178','-'),
      ('chr8',79611214,79616821,'STMN2_CE','+'),('chr6',158017290,158019983,'SYNJ2_CE','+'),('chr9',93660560,93661347,'PHF2_CE','+')]
 with (out/'CE.bed').open('w') as f:
@@ -590,7 +593,9 @@ for (i in seq_len(nrow(keys))) {
  eval(parse(text=plot_code),envir=environment())
 }
 MATCHED_R
-# CE linear regression per tissue x neuronal/glial: grade(0-3) = b0 + b1*UNC13A% + b2*STMN2% + b3*SYNJ2% + b4*PHF2% (lm).
+# Multiple linear regression (OLS, lm) per tissue x neuronal/glial:
+#   Y = β0 + β1*X1 + β2*X2 + β3*X3 + β4*X4 + ε
+#   Y = pTDP-43 grade (Absent 0, Sparse 1, Moderate 2, Frequent 3); X1..X4 = UNC13A, STMN2, SYNJ2, PHF2 CE usage %.
 # Reads $PREP_OUTDIR/{ce_usage_matrix.tsv,samplesheet.tsv,CE.bed}; one sample per subject; complete cases.
 # Writes to $OUTDIR: CE_linear_regression_betas.tsv, _models.tsv, _<tissue>_<cell>.png. Filters (MIN_SUBJECTS) off.
 export CE_REG_MATCHES="${CE_REG_MATCHES:-exact_sample,subject_tissue_different_specimen}"
