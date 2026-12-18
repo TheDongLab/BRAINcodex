@@ -478,7 +478,6 @@ with (out/'issues.tsv').open('w') as f:
 print('Output:',out,'samples:',len(rows),'issues:',len(issues),'minimum circ reads:',mincirc,'minimum competing junction reads:',minj)
 PYTHON
 
-# Regression inputs: ce_usage_matrix.tsv (CE usage %), CE.bed (hg38 BED6), samplesheet.tsv.
 export COVARIATES="${COVARIATES:-$TARGET_ROOT/QTL/covariates.tsv}"
 export PREP_OUTDIR="${PREP_OUTDIR:-$OUTDIR/regression_inputs}"
 python - <<'PREP_TABLES'
@@ -501,7 +500,7 @@ for r in rows:
 rows=uniq
 with (out/'ce_usage_matrix.tsv').open('w',newline='') as f:
   w=csv.writer(f,delimiter='\t',lineterminator='\n'); w.writerow(['sample_id']+[g.upper() for g in genes])
-  # usage % = cryptic/(cryptic+canonical) reads; NA if reads < CE_MIN_READS (default 1)
+  # NA if cryptic+canonical reads < CE_MIN_READS (default 1)
   mr=max(int(os.environ.get('CE_MIN_READS','1')),1)
   cr=lambda r,g: int(r['unc13a_128_reads'])+int(r['unc13a_178_reads']) if g=='unc13a' else int(r[g+'_cryptic_reads'])
   for r in rows: w.writerow([r['sample']]+[('%.4f'%(100*cr(r,g)/int(r[g+'_junction_depth']))) if int(r[g+'_junction_depth'] or 0)>=mr else 'NA' for g in genes])
@@ -527,7 +526,6 @@ with (out/'samplesheet.tsv').open('w',newline='') as f:
 print('Regression inputs:',out,'| samples:',len(rows),'| samples without covariates:',miss)
 PREP_TABLES
 
-# Matched LeafViz plots.
 export PLOT_SCRIPT="${PLOT_SCRIPT:-$HOME/donglab/pipelines/scripts/QTL/plot_sQTL_leafviz_PSI.R}"
 export PLOT_OUTDIR="${PLOT_OUTDIR:-$OUTDIR/leafviz_tdp43}"
 mkdir -p "$PLOT_OUTDIR"
@@ -595,7 +593,7 @@ MATCHED_R
 #   Y = pTDP-43 grade (Absent 0, Sparse 1, Moderate 2, Frequent 3); X1..X4 = UNC13A, STMN2, SYNJ2, PHF2 CE usage %.
 Rscript - <<'CE_REGRESSION'
 IN <- Sys.getenv("PREP_OUTDIR"); OUT <- Sys.getenv("OUTDIR"); G <- c("Absent","Sparse","Moderate","Frequent")
-rd <- function(f, ...) read.delim(file.path(IN, f), check.names = FALSE, na.strings = c("","NA"), stringsAsFactors = FALSE, ...)
+rd <- function(f, ...) read.delim(file.path(IN, f), check.names = FALSE, na.strings = c("","NA"), ...)
 bed <- rd("CE.bed", header = FALSE, comment.char = ""); ces <- unique(sub("_CE.*$", "", bed[!grepl("^track", bed[[1]]), 4]))
 x <- merge(rd("samplesheet.tsv"), rd("ce_usage_matrix.tsv")[c("sample_id", ces)], by = "sample_id")
 x <- x[x$pathology_match %in% strsplit(Sys.getenv("CE_REG_MATCHES", "exact_sample,subject_tissue_different_specimen"), ",")[[1]] & !is.na(x$subject_id), ]
@@ -621,11 +619,13 @@ for (i in seq_len(nrow(M))) { r <- B[B$tissue == M$tissue[i] & B$pathology == M$
   png(file.path(OUT, paste0("CE_linear_regression_", M$tissue[i], "_", M$pathology[i], ".png")), 1800, 1150, res = 170)
   y <- rev(seq_along(k)); cl <- ifelse(k & r$p_value < 0.05, "#C0392B", "#5D6D7E"); xr <- range(c(r$ci_low, r$ci_high, 0), na.rm = TRUE)
   par(mar = c(4.5, 7, 7.5, 2), las = 1)
-  plot(NA, xlim = xr, ylim = c(0.4, length(k) + 0.6), yaxt = "n", bty = "n", ylab = "", xlab = expression(beta ~ "= change in grade per +1% CE usage (95% CI)"))
+  plot(NA, xlim = xr, ylim = c(0.4, length(k) + 0.6), yaxt = "n", bty = "n", ylab = "", xlab = expression(beta ~ "= change in pTDP-43 grade per +1% CE usage (95% CI)"))
   u <- par("usr"); tx <- function(t, l, ...) mtext(t, 3, l, adj = 0, at = u[1], ...)
   rect(u[1], y - 0.4, u[2], y + 0.4, col = c(NA, "#F4F6F7")[y %% 2 + 1], border = NA); abline(v = pretty(xr), col = "#E5E8E8"); abline(v = 0, lty = 2)
   arrows(r$ci_low, y, r$ci_high, y, angle = 90, code = 3, length = 0.05, lwd = 2.5, col = cl); points(r$beta, y, pch = 21, bg = cl, col = "white", cex = 2.2)
-  text(ifelse(k, r$beta, 0), y + 0.27, parse(text = sprintf("beta[%d] ~ '%s'", seq_along(k), ifelse(k, sprintf("= %.3f [%.3f, %.3f]  p = %.2g", r$beta, r$ci_low, r$ci_high, r$p_value), ": not estimable"))), cex = 0.85, col = cl, font = 2, xpd = TRUE); axis(2, y, r$ce, tick = FALSE, font = 2)
+  x0 <- ifelse(k, r$beta, 0); text(x0, y + 0.27, parse(text = sprintf("beta[%d] ~ '%s'", seq_along(k), ifelse(k, sprintf("= %.3f [%.3f, %.3f]", r$beta, r$ci_low, r$ci_high), ": not estimable"))), cex = 0.85, col = cl, font = 2, xpd = TRUE)
+  text(x0[k], y[k] - 0.27, sprintf("p = %.2g", r$p_value[k]), cex = 0.85, col = cl[k], font = 2); axis(2, y, paste(r$ce, "CE"), tick = FALSE, font = 2)
+  mtext("CE usage % = 100 x cryptic / (cryptic + canonical) junction reads", 3, 5.6, adj = 1, at = u[2], cex = 0.6, col = "grey40")
   tx(sprintf("%s | %s pTDP-43", gsub("_", " ", M$tissue[i]), M$pathology[i]), 5.6, font = 2, cex = 1.3)
   tx(parse(text = paste0("Y == beta[0]", paste0(" + beta[", seq_along(k), "] %.% ", r$ce, collapse = ""), " + epsilon")), 4.1)
   b <- ifelse(k, r$beta, 0); tx(paste0("Fitted: Y = ", sprintf("%.2f", M$intercept[i]), paste(sprintf(" %s %.2f*%s", c("+", "-")[(b < 0) + 1], abs(b), r$ce), collapse = "")), 2.7, cex = 0.85)
