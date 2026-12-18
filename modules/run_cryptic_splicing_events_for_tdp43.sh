@@ -202,7 +202,6 @@ markers=[('unc13a','UNC13A','#487895'),('stmn2','STMN2','#df8855'),('synj2','SYN
 def event_reads(r,g):
  if g=='unc13a': return int(r['unc13a_128_reads'])+int(r['unc13a_178_reads'])
  return int(r[g+'_cryptic_reads'])
-# Spearman: CE measures vs ordered pTDP-43 grade (one sample per subject).
 ordinal_correlations=[]
 def ordinal_stats(values,labels):
   if len(values)<3 or len(set(values))<2 or len(set(labels))<2: return None,None
@@ -277,7 +276,6 @@ for tissue in sorted({r['tissue'] for r in linked}):
   fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_combined_detection.png',dpi=170,bbox_inches='tight');plt.close(fig)
 write('tdp43_selected_subject_samples.tsv',selected_samples,['tissue','original_tissue','cell_type','gene','subject_id','sample','category','junction_depth','pathology_match','candidate_samples'])
 write('tdp43_mean_cryptic_reads.tsv',summary,['tissue','cell_type','category','gene','n','mean_cryptic_reads','sum_cryptic_reads'])
-# Exploratory TDP-43 LOF burden z-scores.
 genes=['unc13a','stmn2','synj2','phf2']
 reference=[]; score_rows=[]
 def score_fraction(r,gene):
@@ -384,7 +382,6 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
     fig.suptitle(dataset+' | '+tissue+' — available-event cryptic burden ('+reference+')',fontsize=11)
     suffix='_full_range' if full else ''
     fig.savefig(out/f'{dataset}_{tissue}_tdp43_lof_zscore{suffix}.png',dpi=170);plt.close(fig)
-# Cryptic fraction and RPM vs pTDP-43 grade.
 rpm_file=os.environ.get('RPM_TOTALS','')
 rpm_index={}; rpm_errors=[]
 if rpm_file:
@@ -504,7 +501,7 @@ for r in rows:
 rows=uniq
 with (out/'ce_usage_matrix.tsv').open('w',newline='') as f:
   w=csv.writer(f,delimiter='\t',lineterminator='\n'); w.writerow(['sample_id']+[g.upper() for g in genes])
-  # CE usage % = cryptic / (cryptic + canonical) junction reads, from raw counts. NA only if reads < CE_MIN_READS (default 1 = no filter).
+  # usage % = cryptic/(cryptic+canonical) reads; NA if reads < CE_MIN_READS (default 1)
   mr=max(int(os.environ.get('CE_MIN_READS','1')),1)
   cr=lambda r,g: int(r['unc13a_128_reads'])+int(r['unc13a_178_reads']) if g=='unc13a' else int(r[g+'_cryptic_reads'])
   for r in rows: w.writerow([r['sample']]+[('%.4f'%(100*cr(r,g)/int(r[g+'_junction_depth']))) if int(r[g+'_junction_depth'] or 0)>=mr else 'NA' for g in genes])
@@ -596,9 +593,6 @@ MATCHED_R
 # Multiple linear regression (OLS, lm) per tissue x neuronal/glial:
 #   Y = β0 + β1*X1 + β2*X2 + β3*X3 + β4*X4 + ε
 #   Y = pTDP-43 grade (Absent 0, Sparse 1, Moderate 2, Frequent 3); X1..X4 = UNC13A, STMN2, SYNJ2, PHF2 CE usage %.
-# Reads $PREP_OUTDIR/{ce_usage_matrix.tsv,samplesheet.tsv,CE.bed}; one sample per subject; complete cases.
-# Writes to $OUTDIR: CE_linear_regression_betas.tsv, _models.tsv, _<tissue>_<cell>.png. Filters (MIN_SUBJECTS) off.
-export CE_REG_MATCHES="${CE_REG_MATCHES:-exact_sample,subject_tissue_different_specimen}"
 Rscript - <<'CE_REGRESSION'
 IN <- Sys.getenv("PREP_OUTDIR"); OUT <- Sys.getenv("OUTDIR"); G <- c("Absent","Sparse","Moderate","Frequent")
 rd <- function(f, ...) read.delim(file.path(IN, f), check.names = FALSE, na.strings = c("","NA"), stringsAsFactors = FALSE, ...)
@@ -608,31 +602,34 @@ x <- x[x$pathology_match %in% strsplit(Sys.getenv("CE_REG_MATCHES", "exact_sampl
 B <- M <- list()
 for (cell in c("neuronal","glial")) for (t in sort(unique(x$tissue))) {
   gc <- paste0("ptdp43_grade_", cell); d <- x[x$tissue == t & x[[gc]] %in% G, ]
-  d <- d[!tapply(d[[gc]], d$subject_id, function(v) length(unique(v)) > 1)[d$subject_id], ]   # drop subjects with conflicting grades
+  d <- d[!tapply(d[[gc]], d$subject_id, function(v) length(unique(v)) > 1)[d$subject_id], ]
   d <- d[order(d$subject_id, -rowSums(!is.na(d[ces])), d$sample_id), ]; d <- d[!duplicated(d$subject_id), ]
   d <- d[complete.cases(d[ces]), ]; d$grade <- match(d[[gc]], G) - 1
   # if (nrow(d) < 20) next   # MIN_SUBJECTS filter (off)
   m <- if (nrow(d) > length(ces) + 1) lm(reformulate(ces, "grade"), d); s <- if (!is.null(m)) summary(m)
   co <- if (!is.null(m)) coef(s); ci <- if (!is.null(m)) suppressWarnings(confint(m))
-  for (g in ces) { e <- !is.null(co) && g %in% rownames(co)   # no beta if a CE has no variation
+  for (g in ces) { e <- g %in% rownames(co); v <- if (e) c(co[g, 1:2], ci[g, ], co[g, 4]) else rep(NA, 5)
     B[[length(B)+1]] <- data.frame(tissue = t, pathology = cell, ce = g, n_subjects = nrow(d), n_nonzero = sum(d[[g]] > 0),
-      beta = if (e) co[g,1] else NA, se = if (e) co[g,2] else NA, ci_low = if (e) ci[g,1] else NA, ci_high = if (e) ci[g,2] else NA,
-      p_value = if (e) co[g,4] else NA, status = if (e) "ok" else "not_estimable") }
-  f <- if (!is.null(m)) s$fstatistic
+      beta = v[1], se = v[2], ci_low = v[3], ci_high = v[4], p_value = v[5], status = if (e) "ok" else "not_estimable", row.names = NULL) }
+  f <- s$fstatistic; w <- if (is.null(m)) rep(NA, 4) else c(co[1, 1], s$r.squared, s$adj.r.squared, if (is.null(f)) NA else pf(f[1], f[2], f[3], lower.tail = FALSE))
   M[[length(M)+1]] <- data.frame(tissue = t, pathology = cell, n_subjects = nrow(d), setNames(as.list(tabulate(d$grade + 1, 4)), paste0("n_", tolower(G))),
-    intercept = if (!is.null(co)) co[1,1] else NA, r_squared = if (!is.null(m)) s$r.squared else NA,
-    model_p_value = if (!is.null(f)) pf(f[1], f[2], f[3], lower.tail = FALSE) else NA)
+    intercept = w[1], r_squared = w[2], adj_r_squared = w[3], model_p_value = w[4], row.names = NULL)
 }
 B <- do.call(rbind, B); M <- do.call(rbind, M)
 for (k in c("betas","models")) write.table(get(toupper(substr(k,1,1))), file.path(OUT, paste0("CE_linear_regression_", k, ".tsv")), sep = "\t", quote = FALSE, row.names = FALSE)
-for (i in seq_len(nrow(M))) { r <- B[B$tissue == M$tissue[i] & B$pathology == M$pathology[i] & B$status == "ok", ]; if (!nrow(r)) next
-  y <- rev(seq_len(nrow(r))); cl <- ifelse(r$p_value < 0.05, "#c0392b", "grey30"); xr <- range(c(r$ci_low, r$ci_high, 0))
-  png(file.path(OUT, paste0("CE_linear_regression_", M$tissue[i], "_", M$pathology[i], ".png")), 1200, 300 + 110 * nrow(r), res = 150)
-  par(mar = c(4.5, 7, 4, 1))
-  plot(r$beta, y, xlim = xr + c(0, 0.3 * diff(xr)), ylim = c(0.5, nrow(r) + 0.5), yaxt = "n", pch = 16, col = cl, ylab = "",
-       xlab = "Beta: change in pTDP-43 grade per +1% CE usage", cex.main = 0.85,
-       main = sprintf("%s | %s pTDP-43\ngrade ~ %s   (n = %d, R^2 = %.2f)", M$tissue[i], M$pathology[i], paste(ces, collapse = " + "), M$n_subjects[i], M$r_squared[i]))
-  segments(r$ci_low, y, r$ci_high, y, col = cl); abline(v = 0, lty = 2); axis(2, y, r$ce, las = 1)
-  text(r$ci_high, y, sprintf("  p = %.2g", r$p_value), pos = 4, cex = 0.7, xpd = TRUE); dev.off() }
-print(B[c("tissue","pathology","ce","n_subjects","beta","p_value","status")], digits = 3, row.names = FALSE)
+for (i in seq_len(nrow(M))) { r <- B[B$tissue == M$tissue[i] & B$pathology == M$pathology[i], ]; k <- r$status == "ok"; if (!any(k)) next
+  png(file.path(OUT, paste0("CE_linear_regression_", M$tissue[i], "_", M$pathology[i], ".png")), 1800, 1150, res = 170)
+  y <- rev(seq_along(k)); cl <- ifelse(k & r$p_value < 0.05, "#C0392B", "#5D6D7E"); xr <- range(c(r$ci_low, r$ci_high, 0), na.rm = TRUE)
+  par(mar = c(4.5, 7, 7.5, 14), las = 1)
+  plot(NA, xlim = xr, ylim = c(0.4, length(k) + 0.6), yaxt = "n", bty = "n", ylab = "", xlab = expression(beta ~ "= change in grade per +1% CE usage (95% CI)"))
+  u <- par("usr"); tx <- function(t, l, ...) mtext(t, 3, l, adj = 0, at = u[1], ...)
+  rect(u[1], y - 0.4, u[2], y + 0.4, col = c(NA, "#F4F6F7")[y %% 2 + 1], border = NA); abline(v = pretty(xr), col = "#E5E8E8"); abline(v = 0, lty = 2)
+  arrows(r$ci_low, y, r$ci_high, y, angle = 90, code = 3, length = 0.05, lwd = 2.5, col = cl); points(r$beta, y, pch = 21, bg = cl, col = "white", cex = 2.2)
+  text(r$beta, y + 0.25, parse(text = sprintf("beta[%d]", seq_along(k))), cex = 0.8, col = cl); axis(2, y, r$ce, tick = FALSE, font = 2)
+  mtext(ifelse(k, sprintf("%.3f [%.3f, %.3f]  p = %.2g", r$beta, r$ci_low, r$ci_high, r$p_value), "not estimable"), 4, 0.5, at = y, col = cl, cex = 0.85, font = 2)
+  tx(sprintf("%s | %s pTDP-43", gsub("_", " ", M$tissue[i]), M$pathology[i]), 5.6, font = 2, cex = 1.3)
+  tx(parse(text = paste0("Y == beta[0]", paste0(" + beta[", seq_along(k), "] %.% ", r$ce, collapse = ""), " + epsilon")), 4.1)
+  b <- ifelse(k, r$beta, 0); tx(paste0("Fitted: Y = ", sprintf("%.2f", M$intercept[i]), paste(sprintf(" %s %.2f*%s", c("+", "-")[(b < 0) + 1], abs(b), r$ce), collapse = "")), 2.7, cex = 0.85)
+  tx(bquote("Y = grade (Absent 0 ... Frequent 3)   n =" ~ .(M$n_subjects[i]) ~ "  " ~ R^2 == .(round(M$r_squared[i], 2)) ~ "  adj." ~ R^2 == .(round(M$adj_r_squared[i], 2)) ~ "  model p =" ~ .(signif(M$model_p_value[i], 2))), 1.3, cex = 0.8, col = "grey35")
+  dev.off() }
 CE_REGRESSION
