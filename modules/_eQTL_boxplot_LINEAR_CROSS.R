@@ -52,18 +52,91 @@ stmn2_pathology <- function(scores, sample_ids, tissue, expr_file, experiment) {
     answer$category[i]<-tmp$tdp43_neuronal[1]; answer$match_type[i]<-if(any(tmp$pathology_match=='exact_sample')) 'exact_sample' else 'subject_tissue_different_specimen'
   }; answer
 }
-stmn2_extra_page <- function(y, genotype, read_counts, path, sample_ids, event, snp, beta, pv, counted, label, out_dir, tissue, collect=FALSE) {
-  group <- ifelse(path$category %in% c('Absent','Sparse'),'Absent/Sparse',ifelse(path$category %in% c('Moderate','Frequent'),'Moderate/Frequent',NA_character_))
-  rg<-ifelse(read_counts>=2,'>=2','<2'); ok<-is.finite(y)&is.finite(genotype)&genotype %in% 0:2 & is.finite(read_counts)
-  old<-par(no.readonly=TRUE); on.exit(par(old),add=TRUE)
-  panel <- function(g, lev, title, use) { v<-y[use]; g<-g[use]; r<-rg[use]; if(!length(v)) {plot.new(); title(main=title); text(.5,.5,'No matched observations'); return()}; lim<-if(grepl('PSI|Circularization',label)) c(0,100) else range(v); if(diff(lim)==0) lim<-lim+c(-.5,.5); plot(NA,xlim=c(.5,length(lev)+.5),ylim=lim,xaxt='n',xlab='',ylab=label,main=title); axis(1,at=seq_along(lev),labels=paste0(lev,'\n(n=',vapply(lev,function(x)sum(g==x,na.rm=TRUE),integer(1)),')')); for(j in seq_along(lev)) for(k in 1:2) { vals<-v[!is.na(g)&g==lev[j]&r==c('<2','>=2')[k]]; if(!length(vals)) next; xpos<-j+ifelse(k==1,-.16,.16); boxplot(vals,at=xpos,add=TRUE,axes=FALSE,boxwex=.25,col=adjustcolor(c('#1b6ca8','#d66a15')[k],alpha.f=.25),outline=FALSE); points(jitter(rep(xpos,length(vals)),amount=.06),vals,pch=16,cex=.45,col=c('#1b6ca8','#d66a15')[k]) }; legend('topright',legend=c('STMN2 reads <2','STMN2 reads >=2'),col=c('#1b6ca8','#d66a15'),pch=16,bty='n',cex=.6) }
-  v<-list(list('Additive',c('Ref/Ref','Het','Hom Alt')[genotype+1],c('Ref/Ref','Het','Hom Alt')),list('Dominant Alt',ifelse(genotype==0,'Ref/Ref','Any Alt'),c('Ref/Ref','Any Alt')),list('Recessive Alt',ifelse(genotype==2,'Hom Alt','Non-Hom Alt'),c('Non-Hom Alt','Hom Alt')))
-  par(mfrow=c(2,2),mar=c(5,4,3,1),oma=c(0,0,3,0))
-  for(a in v) panel(a[[2]],a[[3]],a[[1]],ok)
-  # Always four panels: Additive, Dominant Alt, Recessive Alt, then pathology once.
-  panel(group,c('Absent/Sparse','Moderate/Frequent'),'Neuronal pTDP-43',ok&!is.na(group))
-  mtext(paste0(event,' | ',snp,' | Interaction p = ',format.pval(pv,digits=3,eps=0),' | Beta = ',formatC(beta,digits=3,format='g'),' (counted ',counted,')'),outer=TRUE,line=1,cex=.8)
-  if(collect) { o<-data.table::data.table(donor=sample_ids,event_id=event,snpid=snp,phenotype=y,alt_genotype=genotype,cryptic_reads=read_counts,pathology=path$category,pathology_group=group,pathology_match=path$match_type,plotted=ok); data.table::fwrite(o,file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv')),sep='\t',append=file.exists(file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv'))),col.names=!file.exists(file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv'))),na='NA') }
+# ALS GWAS p-values (GCST90027163, GRCh38), matched on rsID and both alleles.
+stmn2_gwas_p <- function(snps, ref, alt) {
+  out <- rep(NA_real_, length(snps))
+  f <- path.expand(Sys.getenv("ALS_GWAS_FILE", "~/donglab/references/GWAS/ALS/harmonised/34873335-GCST90027163-MONDO_0004976.h.tsv.gz"))
+  if (!file.exists(f)) { warning("ALS GWAS file not found; GWAS p shown as NA: ", f); return(out) }
+  g <- data.table::fread(cmd=paste("zcat", shQuote(f)), select=c("hm_rsid","hm_other_allele","hm_effect_allele","p_value"), colClasses="character")
+  g <- g[hm_rsid %in% snps]
+  key <- function(id, a, b) paste(id, pmin(toupper(a), toupper(b)), pmax(toupper(a), toupper(b)))
+  out <- suppressWarnings(as.numeric(g$p_value))[match(key(snps, ref, alt), key(g$hm_rsid, g$hm_other_allele, g$hm_effect_allele))]
+  message("# ALS GWAS p-values found: ", sum(!is.na(out)), " / ", length(out), " plotted pairs")
+  out
+}
+stmn2_format_p <- function(p) if (is.finite(p)) format.pval(p, digits=3, eps=0) else "NA"
+# Recover integer junction reads from RPM and the RPM denominator (primary mapped reads).
+stmn2_raw_reads <- function(rpm, sample_keys, meta_file) {
+  if (!file.exists(meta_file)) stop("Missing RPM sample metadata: ", meta_file)
+  m <- data.table::fread(meta_file, select=c("sample_id","primary_mapped_reads"), colClasses=list(character="sample_id"))
+  k <- gsub("-", "_", trimws(m$sample_id), fixed=TRUE); ix <- match(sample_keys, k)
+  if (anyNA(ix) || anyDuplicated(k[k %in% sample_keys])) stop("Samples do not uniquely match RPM metadata")
+  x <- sweep(rpm, 2, as.numeric(m$primary_mapped_reads[ix]) / 1e6, "*")
+  if (any(!is.finite(x)) || max(abs(x - round(x))) > 0.05) stop("RPM values do not convert back to whole read counts")
+  round(x)
+}
+# Read-count bins for the junction axis: fixed for low counts, quintiles for abundant junctions.
+stmn2_read_bins <- function(x) {
+  b <- if (quantile(x, .9) <= 8) c(0,1,2,4) else unique(floor(as.numeric(quantile(x, c(.2,.4,.6,.8)))))
+  lo <- c(0, b + 1); hi <- c(b, Inf)
+  cut(x, c(-1, hi), labels=ifelse(is.infinite(hi), paste0(lo, "+"), ifelse(lo == hi, lo, paste0(lo, "-", hi))))
+}
+stmn2_extra_page <- function(y, genotype, read_counts, path, sample_ids, event, snp, beta, pv, counted, label, out_dir, tissue, title, gene_name, gwas_p=NA_real_, raw=NULL, collect=FALSE) {
+  levels4 <- c("Absent","Sparse","Moderate","Frequent")
+  group <- ifelse(path$category %in% levels4[1:2], "Absent/Sparse", ifelse(path$category %in% levels4[3:4], "Moderate/Frequent", NA_character_))
+  ok <- is.finite(y) & is.finite(genotype) & genotype %in% 0:2 & is.finite(read_counts)
+  has_raw <- !is.null(raw)
+  old <- par(no.readonly=TRUE); on.exit(par(old), add=TRUE)
+  par(mfrow=if (has_raw) c(3,2) else c(2,2), omi=c(0,0,0,0), mar=c(4.6,4.6,3,1), oma=c(0,0,4.5,0), xpd=FALSE)
+  # Paired boxplots: x groups, two colored series per group.
+  panel <- function(v, x, lev, series, cols, ylab, main, key, use, n_scale=1, log_reads=FALSE) {
+    v <- v[use]; x <- x[use]; series <- series[use]
+    if (!any(x %in% lev)) { plot.new(); title(main=main); text(.5,.5,"No matched observations"); return(invisible()) }
+    if (log_reads) v <- log10(v + 1)
+    lim <- range(v[x %in% lev]); if (diff(lim) == 0) lim <- lim + c(-.5,.5)
+    plot(NA, xlim=c(.5,length(lev)+.5), ylim=c(lim[1], lim[2]+.22*diff(lim)), xaxt="n", yaxt=if (log_reads) "n" else "s", xlab="", ylab=ylab, main=main)
+    if (log_reads) { tk <- c(0,1,3,10,30,100,300,1000,3000,10000,30000,100000); axis(2, at=log10(tk+1), labels=tk) }
+    axis(1, at=seq_along(lev), labels=lev)
+    mtext(paste0("n=", vapply(lev, function(l) sum(x == l, na.rm=TRUE)/n_scale, numeric(1))), side=1, at=seq_along(lev), line=2.1, cex=.62)
+    for (j in seq_along(lev)) for (k in 1:2) {
+      w <- v[which(x == lev[j] & series == k)]; if (!length(w)) next
+      xpos <- j + c(-.17,.17)[k]
+      boxplot(w, at=xpos, add=TRUE, axes=FALSE, boxwex=.5, col=adjustcolor(cols[k],alpha.f=.25), border=cols[k], outline=FALSE)
+      points(jitter(rep(xpos,length(w)), amount=.07), w, pch=16, cex=.6, col=cols[k])
+    }
+    legend("topright", legend=key, col=cols, pch=16, bty="n", cex=.8)
+  }
+  rg <- ifelse(read_counts >= 2, 2L, 1L); cols <- c("#1b6ca8","#d66a15"); key <- c("STMN2 reads <2","STMN2 reads >=2")
+  # Always shown: Additive, Dominant Alt, Recessive Alt, then pTDP-43 in four groups.
+  panel(y, c("Ref/Ref","Het","Hom Alt")[genotype+1], c("Ref/Ref","Het","Hom Alt"), rg, cols, label, "Additive", key, ok)
+  panel(y, ifelse(genotype==0,"Ref/Ref","Any Alt"), c("Ref/Ref","Any Alt"), rg, cols, label, "Dominant Alt", key, ok)
+  panel(y, ifelse(genotype==2,"Hom Alt","Non-Hom Alt"), c("Non-Hom Alt","Hom Alt"), rg, cols, label, "Recessive Alt", key, ok)
+  panel(y, path$category, levels4, rg, cols, label, "Neuronal pTDP-43", key, ok)
+  if (has_raw) {
+    n <- length(raw); scored <- ok & path$category %in% levels4
+    log_reads <- any(scored) && max(raw[scored]) > 10*max(1, read_counts[scored])
+    panel(c(read_counts,raw), rep(path$category,2), levels4, rep(1:2,each=n), c("#7b3fa0","#2a8a57"), if (log_reads) "Raw junction reads per donor (log scale)" else "Raw junction reads per donor",
+      paste("Raw reads by pTDP-43: STMN2 vs", gene_name), c("STMN2 cryptic reads",paste(gene_name,"junction reads")), rep(ok,2), n_scale=2, log_reads=log_reads)
+    # Donor-count grid: number of donors per tile, shaded by percent of the STMN2 column.
+    sb <- cut(read_counts[ok], c(-1,0,1,4,9,Inf), labels=c("0","1","2-4","5-9","10+")); jb <- stmn2_read_bins(raw[ok])
+    tb <- table(jb, sb); pct <- sweep(tb, 2, pmax(colSums(tb),1), "/"); nr <- nrow(tb); nc <- ncol(tb)
+    ramp <- colorRampPalette(c("#ffffff","#bfe0cd","#2a8a57","#0f4a2c"))(101)
+    plot(NA, xlim=c(.5,nc+.5), ylim=c(.5,nr+.5), xaxs="i", yaxs="i", axes=FALSE, xlab="", ylab=paste(gene_name,"junction reads (raw)"), main=paste("Donors by raw reads: STMN2 vs", gene_name))
+    for (i in seq_len(nr)) for (j in seq_len(nc)) {
+      rect(j-.5, i-.5, j+.5, i+.5, col=ramp[round(100*pct[i,j])+1], border="grey80")
+      if (tb[i,j] > 0) text(j, i, paste0(tb[i,j], "\n(", round(100*pct[i,j]), "%)"), cex=.8, col=if (pct[i,j] > .45) "white" else "black")
+    }
+    box(); abline(v=2.5, lwd=2, lty=2, col="#d66a15")
+    axis(1, at=seq_len(nc), labels=colnames(tb)); axis(2, at=seq_len(nr), labels=rownames(tb), las=1)
+    mtext(paste0("n=",colSums(tb)), side=1, at=seq_len(nc), line=2, cex=.62); mtext("STMN2 cryptic reads (raw)", side=1, line=3.2, cex=.66)
+  }
+  mtext(title, outer=TRUE, line=2.4, font=2, cex=.95)
+  mtext(paste0("Interaction p = ",format.pval(pv,digits=3,eps=0)," | Beta = ",formatC(beta,digits=3,format="g")," (counted ",counted,") | ALS GWAS p = ",stmn2_format_p(gwas_p)), outer=TRUE, line=.9, cex=.75)
+  if (collect) {
+    o <- data.table::data.table(donor=sample_ids,event_id=event,snpid=snp,phenotype=y,alt_genotype=genotype,cryptic_reads=read_counts,event_raw_reads=if (has_raw) raw else NA_real_,gwas_p=gwas_p,pathology=path$category,pathology_group=group,pathology_match=path$match_type,plotted=ok)
+    f <- file.path(out_dir,paste0(tissue,"_STMN2_",Sys.getenv("STMN2_PLOT_SET","top30"),"_plot_sample_summary.tsv"))
+    data.table::fwrite(o, f, sep="\t", append=file.exists(f), col.names=!file.exists(f), na="NA")
+  }
 }
 
 stmn2_write_group_summary <- function(out_dir,tissue) {
@@ -342,10 +415,15 @@ if (interaction_variable == "STMN2_z") {
     tpm_matrix[,j] <- values
   }
   }
+  raw_matrix <- if (splicing_mode) stmn2_raw_reads(tpm_matrix, sample_keys, file.path(path.expand("~/donglab/data"),experiment,"QTL","splicing_rpm_sample_metadata.tsv")) else NULL
+  allele_ix <- match(pairs$snpid, alleles$snpid)
+  pairs[, .gwas_p := stmn2_gwas_p(as.character(snpid), alleles$ref[allele_ix], alleles$alt[allele_ix])]
+  # Both pages share one PDF size; page 1 keeps its original 9 x 7 inch drawing area.
+  page_height <- if (is.null(raw_matrix)) 7 else 10.5
   if (!capabilities("cairo")) stop("Cairo graphics is required for the ≥ symbol in genotype plots")
   for (display_type in c("expression", "TPM")) {
   categorical_output <- file.path(out_dir, paste0(tissue, "_STMN2_",Sys.getenv("STMN2_PLOT_SET", "top30"), if (display_type=="TPM") { if (read_mode) "_genotype_category_RPM_plots.pdf" else "_genotype_category_TPM_plots.pdf" } else "_genotype_category_plots.pdf"))
-  grDevices::cairo_pdf(categorical_output, width=9, height=7, family="sans")
+  grDevices::cairo_pdf(categorical_output, width=9, height=page_height, family="sans")
   n_cat <- 0L
   for (i in seq_len(nrow(pairs))) {
     gene <- pairs$geneid[i]; snp <- pairs$snpid[i]
@@ -364,7 +442,7 @@ if (interaction_variable == "STMN2_z") {
     labels <- paste0(labels, "\n<2: ", counts[,1], " | ≥2: ", counts[,2])
     colors <- c("#1b6ca8", "#d66a15")
     set.seed(i); dx <- runif(length(y),-.09,.09); dy <- diff(range(y)); jy <- if (dy>0) runif(length(y),-.006*dy,.006*dy) else rep(0,length(y))
-    par(mar=c(9,4.5,4,11), xpd=FALSE)
+    par(omi=c((page_height-7)/2,0,(page_height-7)/2,0), mar=c(9,4.5,4,11), xpd=FALSE)
     # Separate translucent Tukey boxplots for each genotype and read-count group.
     plot(NA, xlim=c(.65,3.35), ylim=range(c(y,y+jy)), xaxt="n", xlab="", ylab=if (read_mode) { if (display_type=="TPM") if (splicing_mode) "Splice junction expression (log10(RPM + 1))" else "circRNA abundance (log10(BSJ RPM + 1))" else if (splicing_mode) "Splice junction expression (rank-based inverse-normal score)" else "circRNA abundance (rank-based inverse-normal score)" } else if (display_type=="TPM") "Gene expression (log10(TPM + 1))" else "Gene expression (rank-based inverse-normal score)", main=paste(pairs$gene_symbol[i],"|",snp))
     axis(1,at=1:3,labels=FALSE)
@@ -397,13 +475,15 @@ if (interaction_variable == "STMN2_z") {
     pv <- suppressWarnings(as.numeric(res[["p-value"]])); beta <- suppressWarnings(as.numeric(res[["beta"]]))
     if (!is.finite(pv) || !is.finite(beta)) stop("Invalid interaction p-value or beta for ",gene," / ",snp)
     # Matrix eQTL beta is in PLINK-counted-allele orientation, not necessarily ALT.
-    legend("topleft",legend=c(paste0("Interaction p = ",format.pval(pv,digits=3,eps=0)),paste0("Beta = ",formatC(beta,digits=3,format="g")," (counted ",a$counted[1],")")),bty="n",cex=.68)
+    legend("topleft",legend=c(paste0("Interaction p = ",format.pval(pv,digits=3,eps=0)),paste0("Beta = ",formatC(beta,digits=3,format="g")," (counted ",a$counted[1],")"),paste0("ALS GWAS p = ",stmn2_format_p(pairs$.gwas_p[i]))),bty="n",cex=.68)
     legend("topright",inset=c(-.34,0),xpd=NA,legend=c("<2 cryptic reads","≥2 cryptic reads"),col=colors,pch=16,lty=1,bty="n",cex=.75)
     legend("topright",inset=c(-.34,.18),xpd=NA,legend=c("ALS","Control"),pch=c(16,1),bty="n",cex=.75)
     mtext("Threshold precedent: Truncated stathmin-2 is a marker of TDP-43 pathology. J Clin Invest 2020; doi:10.1172/JCI139741",side=1,line=6.2,cex=.53)
     caption <- if (read_mode) { if (display_type=="TPM") if (splicing_mode) "log10(junction RPM + 1) from matched RNA samples; p and beta from inverse-normal junction model" else "log10(BSJ RPM + 1) from matched RNA samples; p and beta from inverse-normal circRNA model" else if (splicing_mode) "Splice junction expression: rank-based inverse-normal score used in the QTL model" else "circRNA abundance: rank-based inverse-normal score used in the QTL model" } else if (display_type=="TPM") "log10(TPM + 1) from matched RNA samples; p and beta from inverse-normal expression model" else "Expression: per-gene rank-based inverse-normal transformation across source-matrix samples"
     mtext(caption,side=1,line=7.2,cex=.58)
-    stmn2_extra_page(y,groups,cryptic[good],stmn2_pat[good],sample_ids[good],gene,snp,pairs$.interaction_beta[i],pairs$.interaction_p[i],a$counted[1],if (read_mode) { if (display_type=="TPM") "Junction abundance (log10 RPM + 1)" else "Junction abundance (model scale)" } else if (display_type=="TPM") "Gene expression (log10 TPM + 1)" else "Gene expression (model scale)",out_dir,tissue,collect=(display_type=="expression"))
+    host <- if ("host_gene" %in% names(pairs)) pairs$host_gene[i] else pairs$gene_symbol[i]
+    gene_name <- if (is.na(host) || !nzchar(host)) "Unannotated" else host
+    stmn2_extra_page(y,groups,cryptic[good],stmn2_pat[good],sample_ids[good],gene,snp,pairs$.interaction_beta[i],pairs$.interaction_p[i],a$counted[1],paste0(gene_name,if (splicing_mode) " junction" else if (circ_mode) " circRNA" else " expression",if (display_type!="TPM") " (model scale)" else if (read_mode) " (log10 RPM + 1)" else " (log10 TPM + 1)"),out_dir,tissue,title=paste(pairs$gene_symbol[i],"|",snp),gene_name=gene_name,gwas_p=pairs$.gwas_p[i],raw=if (is.null(raw_matrix)) NULL else raw_matrix[gene,good],collect=(display_type=="expression"))
     n_cat <- n_cat+1L
   }
   dev.off(); message("STMN2 genotype-category ",display_type," plots: ",n_cat)
