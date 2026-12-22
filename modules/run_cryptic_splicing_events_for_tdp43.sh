@@ -29,7 +29,23 @@ from collections import Counter, defaultdict
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
 from scipy.stats import spearmanr
+genes=['unc13a','stmn2','synj2','phf2']; categories=['Absent','Sparse','Moderate','Frequent']
+nz=lambda v: '' if v is None else v
+def note(ax,text): ax.text(.5,.5,text,ha='center',va='center',wrap=True,transform=ax.transAxes)
+def hist(ax,v):
+  ax.hist(v,bins=min(20,max(5,int(math.sqrt(len(v))))),color='#487895',edgecolor='white'); ax.axvline(0,color='black',lw=1,ls='--')
+def zbox(ax,i,v):
+  ax.boxplot([v],positions=[i],widths=.5,showfliers=False,patch_artist=True,boxprops=dict(facecolor='#9bbacb'),medianprops=dict(color='black'))
+  ax.scatter([i+rng.uniform(-.12,.12) for _ in v],v,s=14,alpha=.55,color='#31566c')
+def zaxis(ax,ylabel):
+  ax.set_xticks(range(4));ax.set_xticklabels(categories,rotation=20);ax.set_xlabel('Neuronal pTDP-43 inclusions');ax.set_ylabel(ylabel);ax.axhline(0,color='black',lw=.8,ls='--')
+def finish(fig,ax,tissue,cell,ylabel,handles,name,key=''):
+  ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel(ylabel);ax.set_title('Target ALS | '+tissue)
+  ax.legend(handles=handles,loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
+  if key: fig.text(.08,.015,key,ha='left',va='bottom',fontsize=7,linespacing=1.3)
+  fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_{name}.png',dpi=170,bbox_inches='tight');plt.close(fig)
 
 out=Path(os.environ['OUTDIR']); out.mkdir(parents=True,exist_ok=True)
 mincirc=int(os.environ['MIN_CIRC_READS']); minj=int(os.environ['MIN_JUNCTION_READS'])
@@ -50,36 +66,21 @@ def normalize_id(value):
 
 roots=[('target_ALS',Path(os.environ['TARGET_ROOT'])),('answer_ALS',Path(os.environ['ANSWER_ROOT']))]
 events={'unc13a_128':('chr19',17642541,17642844,'-'),'unc13a_178':('chr19',17642591,17642844,'-'),'unc13a_skip':('chr19',17641556,17642844,'-'),'stmn2_cryptic':('chr8',79611214,79616821,'+'),'stmn2_canonical':('chr8',79611214,79636801,'+'),'synj2_cryptic':('chr6',158017290,158019983,'+'),'synj2_canonical':('chr6',158017290,158028755,'+'),'phf2_cryptic':('chr9',93660560,93661347,'+'),'phf2_canonical':('chr9',93660560,93662906,'+')}
-def write(name,rows,fields):
+def write(name,rows,fields=None):
+    fields=fields or (list(rows[0]) if rows else [])
     with (out/name).open('w',newline='') as f:
         w=csv.DictWriter(f,fieldnames=fields,delimiter='\t',extrasaction='ignore');w.writeheader();w.writerows(rows)
-remap={}
-for x in ['Motor Cortex Lateral','Motor Cortex Medial','Lateral Motor Cortex','Medial Motor Cortex','Primary Motor Cortex L','Primary Motor Cortex M','Cortex_Motor_Unspecified','Cortex_Motor_BA4','BA4 Motor Cortex','Lateral_motor_cortex','Motor_Cortex_Lateral','Motor_Cortex_Medial','Lateral_Motor_Cortex','Medial_Motor_Cortex','Primary_Motor_Cortex_L','Primary_Motor_Cortex_M','Motor_Cortex']: remap[x]='Motor_Cortex'
-for x in ['Spinal_Cord_Cervical','Cervical Spinal Cord','Cervical_spinal_cord','Spinal_cord_Cervical','Cervical_Spinal_Cord']: remap[x]='Cervical_Spinal_Cord'
-for x in ['Lumbar Spinal Cord','Spinal_Cord_Lumbosacral','Lumbosacral_Spinal_Cord','Lumbar_spinal_cord','Lumbar_Spinal_Cord']: remap[x]='Lumbar_Spinal_Cord'
-remap.update({'Frontal Cortex':'Frontal_Cortex','Frontal_Cortex':'Frontal_Cortex','Cerebellum':'Cerebellum'})
-remap.update({
-  'Spinal_Cord_Lumbar':'Lumbar_Spinal_Cord',
-  'Thoracic_Spinal_Cord':'Thoracic_Spinal_Cord',
-  'Spinal_Cord_Thoracic':'Thoracic_Spinal_Cord',
-  'Cortex_Occipital':'Cortex_Occipital',
-  'Occipital_Cortex':'Cortex_Occipital',
-  'Cortex_Temporal':'Cortex_Temporal',
-  'Temporal_Cortex':'Cortex_Temporal',
-  'Cortex_Sensory':'Cortex_Sensory',
-  'Sensory_Cortex':'Cortex_Sensory',
-  'Cortex_Unspecified':'Cortex_Unspecified',
-})
-def tissue_directory_key(value):
-  return re.sub(r'[^a-z0-9]+', ' ', str(value).lower()).strip()
-normalized_remap = {}
-for alias, canonical in remap.items():
-  key = tissue_directory_key(alias)
-  if key in normalized_remap and normalized_remap[key] != canonical:
-    raise SystemExit(f'Conflicting tissue aliases for {alias}')
-  normalized_remap[key] = canonical
+def tissue_directory_key(value): return re.sub(r'[^a-z0-9]+',' ',str(value).lower()).strip()
+normalized_remap={alias:tissue for tissue,aliases in {
+  'Motor_Cortex':'motor cortex|motor cortex lateral|motor cortex medial|lateral motor cortex|medial motor cortex|primary motor cortex l|primary motor cortex m|cortex motor unspecified|cortex motor ba4|ba4 motor cortex',
+  'Cervical_Spinal_Cord':'cervical spinal cord|spinal cord cervical',
+  'Lumbar_Spinal_Cord':'lumbar spinal cord|spinal cord lumbar|spinal cord lumbosacral|lumbosacral spinal cord',
+  'Thoracic_Spinal_Cord':'thoracic spinal cord|spinal cord thoracic',
+  'Frontal_Cortex':'frontal cortex','Cerebellum':'cerebellum','Cortex_Unspecified':'cortex unspecified',
+  'Cortex_Occipital':'cortex occipital|occipital cortex','Cortex_Temporal':'cortex temporal|temporal cortex','Cortex_Sensory':'cortex sensory|sensory cortex',
+}.items() for alias in aliases.split('|')}
 
-issues=[]; rows=[]; stats=[]
+issues=[]; rows=[]
 for dataset,root in roots:
   for processed in sorted(root.glob('*/RNAseq/Processed')):
     original_tissue=processed.parents[1].name
@@ -111,12 +112,12 @@ for dataset,root in roots:
         for gene,crypt,canonical in [('unc13a',counts['unc13a_128']+counts['unc13a_178'],counts['unc13a_skip']),('stmn2',counts['stmn2_cryptic'],counts['stmn2_canonical']),('synj2',counts['synj2_cryptic'],counts['synj2_canonical']),('phf2',counts['phf2_cryptic'],counts['phf2_canonical'])]:
           depth=crypt+canonical;row[gene+'_junction_depth']=depth;row[gene+'_cryptic_fraction']=crypt/depth if depth>=minj and depth>0 else ''
       rows.append(row)
-fields=['dataset','tissue','original_tissue','sample','junction_status']+[k+'_reads' for k in events]+[item for gene in ['unc13a','stmn2','synj2','phf2'] for item in (gene+'_junction_depth',gene+'_cryptic_fraction')]
+fields=['dataset','tissue','original_tissue','sample','junction_status']+[k+'_reads' for k in events]+[item for gene in genes for item in (gene+'_junction_depth',gene+'_cryptic_fraction')]
 write('sample_cryptic_splicing.tsv',rows,fields)
 for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in rows}):
   tissue_rows=[r for r in rows if r['dataset']==dataset and r['tissue']==tissue]
   fig,axes=plt.subplots(2,2,figsize=(12,8),constrained_layout=True)
-  for ax,gene in zip(axes.flat,['unc13a','stmn2','synj2','phf2']):
+  for ax,gene in zip(axes.flat,genes):
     fractions=[float(r[gene+'_cryptic_fraction']) for r in tissue_rows if r.get(gene+'_cryptic_fraction','')!='']
     if fractions:
       bins=[0,0.1,0.5,1,5,10,25,50,75,100]
@@ -128,10 +129,10 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in rows}):
       ax.set_xticks(range(len(labels)));ax.set_xticklabels(labels,rotation=45,ha='right',fontsize=8)
       ax.set_xlabel('Cryptic junction fraction (%)');ax.set_ylabel('Samples'); ax.set_title(gene.upper()+f' | n={len(fractions)}')
     else:
-      ax.axis('off');ax.text(.5,.5,'No samples with sufficient junction coverage',ha='center',va='center',wrap=True,transform=ax.transAxes);ax.set_title(gene.upper()+' | n=0')
+      ax.axis('off');note(ax,'No samples with sufficient junction coverage');ax.set_title(gene.upper()+' | n=0')
   fig.suptitle(dataset+' | '+tissue+' — cryptic splicing');fig.savefig(out/f'{dataset}_{tissue}_splicing_histogram.png',dpi=170);plt.close(fig)
 def canonical_pathology_tissue(value):
-  text=re.sub(r'[^a-z0-9]+',' ',str(value).lower()).strip()
+  text=tissue_directory_key(value)
   if 'cerebell' in text: return 'Cerebellum'
   if 'frontal' in text: return 'Frontal_Cortex'
   if 'motor' in text and ('cortex' in text or 'ba4' in text): return 'Motor_Cortex'
@@ -209,12 +210,12 @@ def ordinal_stats(values,labels):
   if not math.isfinite(float(res.statistic)) or not math.isfinite(float(res.pvalue)): return None,None
   return float(res.statistic),float(res.pvalue)
 def ordinal_legend(tissue,cell,selected,measure):
-  result=[]; mapping={'Absent':0,'Sparse':1,'Moderate':2,'Frequent':3}
+  result=[]
   for gene,label,color in markers:
     rr=selected[gene]; raw=[event_reads(r,gene) for r in rr]
     values=raw if measure=='cryptic_reads' else ([float(r[gene+'_cryptic_fraction']) for r in rr] if measure=='cryptic_fraction' else [int(x>0) for x in raw])
-    labels=[mapping[r['tdp43_'+cell]] for r in rr];rho,p=ordinal_stats(values,labels)
-    ordinal_correlations.append(dict(tissue=tissue,cell_type=cell,gene=label,measure=measure,n=len(rr),rho=rho if rho is not None else '',pvalue=p if p is not None else '',method='Spearman correlation with ordered pathology; subject-level'))
+    labels=[categories.index(r['tdp43_'+cell]) for r in rr];rho,p=ordinal_stats(values,labels)
+    ordinal_correlations.append(dict(tissue=tissue,cell_type=cell,gene=label,measure=measure,n=len(rr),rho=nz(rho),pvalue=nz(p),method='Spearman correlation with ordered pathology; subject-level'))
     rho_text=f'{rho:.2f}' if rho is not None else 'NA'
     result.append(Patch(color=color,label=label+'  ρ='+rho_text+'  n: '+', '.join(c+' '+str(sum(r['tdp43_'+cell]==c for r in rr)) for c in categories)))
   return result
@@ -222,7 +223,7 @@ for tissue in sorted({r['tissue'] for r in linked}):
  for cell in ['neuronal','glial']:
   eligible=[r for r in linked if r['tissue']==tissue and r['tdp43_'+cell] and r['subject_id']]
   if not eligible: continue
-  categories=['Absent','Sparse','Moderate','Frequent']; selected={}
+  selected={}
   for gene,label,color in markers:
     candidates=defaultdict(list)
     for r in eligible:
@@ -239,30 +240,21 @@ for tissue in sorted({r['tissue'] for r in linked}):
     'STMN2: cryptic chr8:79611214–79616821; canonical chr8:79611214–79636801\n'
     'SYNJ2: cryptic chr6:158017290–158019983; canonical chr6:158017290–158028755\n'
     'PHF2: cryptic chr9:93660560–93661347; canonical chr9:93660560–93662906')
-  def add_junction_key(fig): fig.text(.08,.015,junction_key,ha='left',va='bottom',fontsize=7,linespacing=1.3)
   fig,ax=plt.subplots(figsize=(12,8));fig.subplots_adjust(bottom=.43);width=.15
   for j,(gene,label,color) in enumerate(markers):
     for i,category in enumerate(categories):
       rr=[r for r in selected[gene] if r['tdp43_'+cell]==category];vals=[event_reads(r,gene) for r in rr];mean=statistics.mean(vals) if vals else None
-      summary.append(dict(tissue=tissue,cell_type=cell,category=category,gene=gene,n=len(vals),mean_cryptic_reads=mean if mean is not None else '',sum_cryptic_reads=sum(vals) if vals else ''))
+      summary.append(dict(tissue=tissue,cell_type=cell,category=category,gene=gene,n=len(vals),mean_cryptic_reads=nz(mean),sum_cryptic_reads=sum(vals) if vals else ''))
       if mean is not None:
         ax.bar(i+(j-1.5)*width,mean,width,color=color)
         ax.annotate(f'{mean:.2f}',(i+(j-1.5)*width,mean),xytext=(0,3),textcoords='offset points',ha='center',fontsize=7)
-  from matplotlib.patches import Patch
-  ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel('Mean event-supporting junction reads per subject');ax.set_title('Target ALS | '+tissue)
-  handles=[Patch(color=color,label=label+'  n: '+', '.join(c+' '+str(sum(r['tdp43_'+cell]==c for r in selected[gene])) for c in categories)) for gene,label,color in markers]
-  ax.legend(handles=ordinal_legend(tissue,cell,selected,'cryptic_reads'),loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
-  add_junction_key(fig)
-  fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_mean_cryptic_reads.png',dpi=170,bbox_inches='tight');plt.close(fig)
+  finish(fig,ax,tissue,cell,'Mean event-supporting junction reads per subject',ordinal_legend(tissue,cell,selected,'cryptic_reads'),'mean_cryptic_reads',junction_key)
   fig,ax=plt.subplots(figsize=(12,8));fig.subplots_adjust(bottom=.43)
   for j,(gene,label,color) in enumerate(markers):
     for i,category in enumerate(categories):
       vals=[100*float(r[gene+'_cryptic_fraction']) for r in selected[gene] if r['tdp43_'+cell]==category]
       if vals: ax.boxplot([vals],positions=[i+(j-1.5)*width],widths=.12,patch_artist=True,boxprops=dict(facecolor=color,alpha=.65),medianprops=dict(color='black'),showfliers=True)
-  ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel('Event junction fraction (%)');ax.set_title('Target ALS | '+tissue)
-  ax.legend(handles=ordinal_legend(tissue,cell,selected,'cryptic_fraction'),loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
-  add_junction_key(fig)
-  fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_combined_splicing.png',dpi=170,bbox_inches='tight');plt.close(fig)
+  finish(fig,ax,tissue,cell,'Event junction fraction (%)',ordinal_legend(tissue,cell,selected,'cryptic_fraction'),'combined_splicing',junction_key)
   fig,ax=plt.subplots(figsize=(12,8));fig.subplots_adjust(bottom=.43)
   for j,(gene,label,color) in enumerate(markers):
     for i,category in enumerate(categories):
@@ -270,25 +262,20 @@ for tissue in sorted({r['tissue'] for r in linked}):
       ax.bar(i+(j-1.5)*width,len(rr)-positive,width,color=color,alpha=.25)
       ax.bar(i+(j-1.5)*width,positive,width,bottom=len(rr)-positive,color=color)
       if rr: ax.annotate(str(positive),(i+(j-1.5)*width,len(rr)),xytext=(0,3),textcoords='offset points',ha='center',fontsize=7)
-  ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel('Subjects (solid = event detected)');ax.set_title('Target ALS | '+tissue)
-  ax.legend(handles=ordinal_legend(tissue,cell,selected,'cryptic_detected_gt0'),loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
-  add_junction_key(fig)
-  fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_combined_detection.png',dpi=170,bbox_inches='tight');plt.close(fig)
+  finish(fig,ax,tissue,cell,'Subjects (solid = event detected)',ordinal_legend(tissue,cell,selected,'cryptic_detected_gt0'),'combined_detection',junction_key)
 write('tdp43_selected_subject_samples.tsv',selected_samples,['tissue','original_tissue','cell_type','gene','subject_id','sample','category','junction_depth','pathology_match','candidate_samples'])
-write('tdp43_mean_cryptic_reads.tsv',summary,['tissue','cell_type','category','gene','n','mean_cryptic_reads','sum_cryptic_reads'])
-genes=['unc13a','stmn2','synj2','phf2']
+write('tdp43_mean_cryptic_reads.tsv',summary)
 reference=[]; score_rows=[]
 def score_fraction(r,gene):
   depth=r.get(gene+'_junction_depth','')
   if depth=='' or int(depth)<=0: return ''
-  if gene=='unc13a': crypt=int(r['unc13a_128_reads'])+int(r['unc13a_178_reads'])
-  else: crypt=int(r[gene+'_cryptic_reads'])
-  return crypt/int(depth)
+  return event_reads(r,gene)/int(depth)
 path_lookup={(r['dataset'],r['tissue'],r['original_tissue'],r['sample']):r for r in linked}
 for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in rows}):
   rr=[r for r in rows if r['dataset']==dataset and r['tissue']==tissue]
-  panel=['unc13a','stmn2'] if dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron' else genes
-  reference_kind='all_samples_no_pathology' if dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron' else 'neuronal_ptdp43_absent'
+  ipsc=dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron'
+  panel=['unc13a','stmn2'] if ipsc else genes
+  reference_kind='all_samples_no_pathology' if ipsc else 'neuronal_ptdp43_absent'
   ref_rows=rr if reference_kind=='all_samples_no_pathology' else [r for r in rr if path_lookup.get((dataset,tissue,r['original_tissue'],r['sample']),{}).get('tdp43_neuronal')=='Absent']
   params={}
   for gene in genes:
@@ -297,7 +284,7 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in rows}):
     sd=statistics.stdev(values) if len(values)>=2 else None
     usable=sd is not None and math.isfinite(sd) and sd>0
     params[gene]=(mean,sd,usable)
-    reference.append(dict(dataset=dataset,tissue=tissue,gene=gene,reference_group=reference_kind,n_reference=len(values),mean_fraction=mean if mean is not None else '',sd_fraction=sd if sd is not None else '',status='ok' if usable else ('no_values' if not values else 'insufficient_or_zero_variance')))
+    reference.append(dict(dataset=dataset,tissue=tissue,gene=gene,reference_group=reference_kind,n_reference=len(values),mean_fraction=nz(mean),sd_fraction=nz(sd),status='ok' if usable else ('no_values' if not values else 'insufficient_or_zero_variance')))
   for r in rr:
     matched=path_lookup.get((dataset,tissue,r['original_tissue'],r['sample']),{})
     rec=dict(dataset=dataset,tissue=tissue,original_tissue=r['original_tissue'],sample=r['sample'],subject_id=matched.get('subject_id',''),pathology_match=matched.get('pathology_match',''),tdp43_neuronal=matched.get('tdp43_neuronal',''),tdp43_glial=matched.get('tdp43_glial',''))
@@ -307,15 +294,14 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in rows}):
       z=(float(fraction)-mean)/sd if gene in panel and fraction!='' and usable else None
       rec[gene+'_junction_depth']=r.get(gene+'_junction_depth','')
       rec[gene+'_cryptic_fraction']=fraction
-      rec[gene+'_z']=z if z is not None else ''
+      rec[gene+'_z']=nz(z)
       if gene in panel:
         if z is None: missing.append(gene)
         else: zs.append(z)
     rec.update(reference_group=reference_kind,score_panel=','.join(panel),panel_size=len(panel),n_events=len(zs),missing_events=','.join(missing),tdp43_lof_zsum=sum(zs) if len(zs)==len(panel) else '',tdp43_lof_zmean=sum(zs)/len(zs) if zs else '',score_status='complete' if len(zs)==len(panel) else ('partial' if zs else 'unavailable'))
     score_rows.append(rec)
-write('tdp43_lof_zscore_reference.tsv',reference,['dataset','tissue','gene','reference_group','n_reference','mean_fraction','sd_fraction','status'])
-score_fields=['dataset','tissue','original_tissue','sample','subject_id','pathology_match','tdp43_neuronal','tdp43_glial']+[x for g in genes for x in (g+'_junction_depth',g+'_cryptic_fraction',g+'_z')]+['reference_group','score_panel','panel_size','n_events','missing_events','tdp43_lof_zsum','tdp43_lof_zmean','score_status']
-write('tdp43_lof_zscores.tsv',score_rows,score_fields)
+write('tdp43_lof_zscore_reference.tsv',reference)
+write('tdp43_lof_zscores.tsv',score_rows)
 import random
 rng=random.Random(43)
 for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
@@ -325,25 +311,23 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
   fig_st,ax_st=plt.subplots(1,2,figsize=(11,4.5),constrained_layout=True)
   if stmn:
     vals_st=[r['stmn2_z'] for r in stmn]
-    ax_st[0].hist(vals_st,bins=min(20,max(5,int(math.sqrt(len(vals_st))))),color='#487895',edgecolor='white')
-    ax_st[0].axvline(0,color='black',lw=1,ls='--')
-  else: ax_st[0].text(.5,.5,'STMN2 Z scores unavailable: check reference table',ha='center',va='center',wrap=True,transform=ax_st[0].transAxes)
+    hist(ax_st[0],vals_st)
+  else: note(ax_st[0],'STMN2 Z scores unavailable: check reference table')
   ax_st[0].set_xlabel('STMN2 Z score');ax_st[0].set_ylabel('RNA samples');ax_st[0].set_title(f'Measurable STMN2 Z scores: {len(stmn)}/{len(cohort)} samples')
   has_path=False
-  for k,cat in enumerate(['Absent','Sparse','Moderate','Frequent']):
+  for k,cat in enumerate(categories):
     v=[r['stmn2_z'] for r in stmn if r['tdp43_neuronal']==cat]
     if v:
       has_path=True
-      ax_st[1].boxplot([v],positions=[k],widths=.5,showfliers=False,patch_artist=True,boxprops=dict(facecolor='#9bbacb'),medianprops=dict(color='black'))
-      ax_st[1].scatter([k+rng.uniform(-.12,.12) for _ in v],v,s=14,alpha=.55,color='#31566c')
+      zbox(ax_st[1],k,v)
     ax_st[1].text(k,1.02,'n='+str(len(v)),ha='center',transform=ax_st[1].get_xaxis_transform(),fontsize=9)
-  if not has_path: ax_st[1].text(.5,.5,'No matched neuronal pTDP-43 scores',ha='center',va='center',wrap=True,transform=ax_st[1].transAxes)
-  ax_st[1].set_xticks(range(4));ax_st[1].set_xticklabels(['Absent','Sparse','Moderate','Frequent'],rotation=20);ax_st[1].set_xlabel('Neuronal pTDP-43 inclusions');ax_st[1].set_ylabel('STMN2 Z score');ax_st[1].axhline(0,color='black',lw=.8,ls='--')
-  ref_label='all-sample reference' if dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron' else 'neuronal pTDP-43 absent reference'
+  if not has_path: note(ax_st[1],'No matched neuronal pTDP-43 scores')
+  zaxis(ax_st[1],'STMN2 Z score')
+  ipsc=dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron'
+  ref_label='all-sample reference' if ipsc else 'neuronal pTDP-43 absent reference'
   fig_st.suptitle(dataset+' | '+tissue+' — STMN2 ('+ref_label+')')
   fig_st.savefig(out/f'{dataset}_{tissue}_stmn2_zscore.png',dpi=170);plt.close(fig_st)
   vals=[r['tdp43_lof_zmean'] for r in complete]
-  ipsc=dataset=='answer_ALS' and tissue=='iPSC_Motor_Neuron'
   if vals:
     sv=sorted(vals)
     def quantile(q):
@@ -359,25 +343,23 @@ for dataset,tissue in sorted({(r['dataset'],r['tissue']) for r in score_rows}):
     shown=vals if full else [v for v in vals if low<=v<=high]
     below=sum(v<low for v in vals); above=sum(v>high for v in vals)
     if shown:
-      axes[0].hist(shown,bins=min(20,max(5,int(math.sqrt(len(shown))))),color='#487895',edgecolor='white')
-      axes[0].axvline(0,color='black',lw=1,ls='--')
-    else: axes[0].text(.5,.5,'No available event Z scores in displayed range',ha='center',va='center',wrap=True,transform=axes[0].transAxes)
+      hist(axes[0],shown)
+    else: note(axes[0],'No available event Z scores in displayed range')
     if not full: axes[0].set_xlim(low,high)
     axes[0].set_xlabel('Mean of available event Z scores');axes[0].set_ylabel('RNA samples')
     axes[0].set_title(f'Scored: {len(complete)}/{len(cohort)} samples'+(' | full range' if full else f' | outside view: {below} below, {above} above'),fontsize=10)
     if not ipsc:
-      categories=['Absent','Sparse','Moderate','Frequent']; has_groups=False
+      has_groups=False
       for i,category in enumerate(categories):
         v=[r['tdp43_lof_zmean'] for r in complete if r['tdp43_neuronal']==category]
         if v:
           has_groups=True
-          axes[1].boxplot([v],positions=[i],widths=.5,showfliers=False,patch_artist=True,boxprops=dict(facecolor='#9bbacb'),medianprops=dict(color='black'))
-          axes[1].scatter([i+rng.uniform(-.12,.12) for _ in v],v,s=14,alpha=.55,color='#31566c')
+          zbox(axes[1],i,v)
         outside=sum(x<low or x>high for x in v)
         axes[1].text(i,1.02,f'n={len(v)}'+('' if full else f' | outside={outside}'),ha='center',transform=axes[1].get_xaxis_transform(),fontsize=8)
-      if not has_groups: axes[1].text(.5,.5,'No matched neuronal pathology for scored samples',ha='center',va='center',wrap=True,transform=axes[1].transAxes)
+      if not has_groups: note(axes[1],'No matched neuronal pathology for scored samples')
       if not full: axes[1].set_ylim(low,high)
-      axes[1].set_xticks(range(4));axes[1].set_xticklabels(categories,rotation=20);axes[1].set_xlabel('Neuronal pTDP-43 inclusions');axes[1].set_ylabel('Mean of available event Z scores');axes[1].axhline(0,color='black',lw=.8,ls='--')
+      zaxis(axes[1],'Mean of available event Z scores')
     reference='all-sample reference; two-event panel' if ipsc else 'neuronal pTDP-43 absent reference'
     fig.suptitle(dataset+' | '+tissue+' — available-event cryptic burden ('+reference+')',fontsize=11)
     suffix='_full_range' if full else ''
@@ -414,13 +396,13 @@ else:
     except (OSError,ValueError) as e:
       issues.append([str(report),'RPM denominator unavailable: '+str(e)])
 linked_key={(r['tissue'],r['original_tissue'],r['sample']):r for r in linked}
-correlation_rows=[]; corr_input=[]; categories=['Absent','Sparse','Moderate','Frequent']; order={v:i for i,v in enumerate(categories)}
+correlation_rows=[]; corr_input=[]; order={v:i for i,v in enumerate(categories)}
 for sel in selected_samples:
   key=(sel['tissue'],sel['original_tissue'],sel['sample']); r=linked_key[key]; g=sel['gene']; cell=sel['cell_type']
   denom=rpm_index.get((sel['original_tissue'],sel['sample']))
   crypt=event_reads(r,g)
-  corr_input.append(dict(tissue=sel['tissue'],cell_type=cell,gene=g.upper(),subject_id=sel['subject_id'],sample=sel['sample'],original_tissue=sel['original_tissue'],pathology_match=sel['pathology_match'],category=sel['category'],junction_depth=sel['junction_depth'],cryptic_reads=crypt,cryptic_fraction=float(r[g+'_cryptic_fraction']),mapped_reads=denom if denom is not None else '',cryptic_rpm=crypt*1e6/denom if denom is not None else '',rpm_status=('provided_table' if rpm_file else 'flagstat_primary_plus_supplementary') if denom is not None else 'missing_denominator'))
-write('psi_rpm_subjects.tsv',corr_input,['tissue','cell_type','gene','subject_id','sample','original_tissue','pathology_match','category','junction_depth','cryptic_reads','cryptic_fraction','mapped_reads','cryptic_rpm','rpm_status'])
+  corr_input.append(dict(tissue=sel['tissue'],cell_type=cell,gene=g.upper(),subject_id=sel['subject_id'],sample=sel['sample'],original_tissue=sel['original_tissue'],pathology_match=sel['pathology_match'],category=sel['category'],junction_depth=sel['junction_depth'],cryptic_reads=crypt,cryptic_fraction=float(r[g+'_cryptic_fraction']),mapped_reads=nz(denom),cryptic_rpm=crypt*1e6/denom if denom is not None else '',rpm_status=('provided_table' if rpm_file else 'flagstat_primary_plus_supplementary') if denom is not None else 'missing_denominator'))
+write('psi_rpm_subjects.tsv',corr_input)
 rpm_summary=[]
 for tissue,cell in sorted({(r['tissue'],r['cell_type']) for r in corr_input}):
   fig,ax=plt.subplots(figsize=(12,8));fig.subplots_adjust(bottom=.39);width=.15
@@ -428,29 +410,25 @@ for tissue,cell in sorted({(r['tissue'],r['cell_type']) for r in corr_input}):
   for j,(g,label,color) in enumerate(markers):
     rr=[r for r in corr_input if r['tissue']==tissue and r['cell_type']==cell and r['gene']==label and r['cryptic_rpm']!='']
     rho,p=ordinal_stats([r['cryptic_rpm'] for r in rr],[order[r['category']] for r in rr])
-    ordinal_correlations.append(dict(tissue=tissue,cell_type=cell,gene=label,measure='cryptic_rpm',n=len(rr),rho=rho if rho is not None else '',pvalue=p if p is not None else '',method='Spearman correlation with ordered pathology; subject-level'))
+    ordinal_correlations.append(dict(tissue=tissue,cell_type=cell,gene=label,measure='cryptic_rpm',n=len(rr),rho=nz(rho),pvalue=nz(p),method='Spearman correlation with ordered pathology; subject-level'))
     rho_text=f'{rho:.2f}' if rho is not None else 'NA'
     legend.append(Patch(color=color,label=label+'  ρ='+rho_text+'  n: '+', '.join(c+' '+str(sum(r['category']==c for r in rr)) for c in categories)))
     for i,c in enumerate(categories):
       vals=[r['cryptic_rpm'] for r in rr if r['category']==c]
       mean=statistics.mean(vals) if vals else None
-      rpm_summary.append(dict(tissue=tissue,cell_type=cell,category=c,gene=label,n=len(vals),mean_cryptic_rpm=mean if mean is not None else ''))
+      rpm_summary.append(dict(tissue=tissue,cell_type=cell,category=c,gene=label,n=len(vals),mean_cryptic_rpm=nz(mean)))
       if mean is not None:
         x=i+(j-1.5)*width;ax.bar(x,mean,width,color=color);ax.annotate(f'{mean:.3g}',(x,mean),xytext=(0,3),textcoords='offset points',ha='center',fontsize=7)
-  ax.set_xticks(range(4));ax.set_xticklabels(categories);ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel('Mean cryptic junction reads per million nonsecondary alignments');ax.set_title('Target ALS | '+tissue)
-  ax.legend(handles=legend,loc='upper center',bbox_to_anchor=(.5,-.13),frameon=False,fontsize=8,ncol=1)
-  fig.savefig(out/f'target_ALS_{tissue}_tdp43_{cell}_mean_cryptic_rpm.png',dpi=170,bbox_inches='tight');plt.close(fig)
-write('tdp43_mean_cryptic_rpm.tsv',rpm_summary,['tissue','cell_type','category','gene','n','mean_cryptic_rpm'])
-write('tdp43_ordinal_correlations.tsv',ordinal_correlations,['tissue','cell_type','gene','measure','n','rho','pvalue','method'])
+  finish(fig,ax,tissue,cell,'Mean cryptic junction reads per million nonsecondary alignments',legend,'mean_cryptic_rpm')
+write('tdp43_mean_cryptic_rpm.tsv',rpm_summary)
+write('tdp43_ordinal_correlations.tsv',ordinal_correlations)
 for tissue,cell,gene in sorted({(r['tissue'],r['cell_type'],r['gene']) for r in corr_input}):
   group=[r for r in corr_input if r['tissue']==tissue and r['cell_type']==cell and r['gene']==gene]
   paired=[r for r in group if r['cryptic_rpm']!='']
   for measure in ('cryptic_fraction','cryptic_rpm'):
     values=[r[measure] for r in paired]; labels=[order[r['category']] for r in paired]
-    rho,pvalue=('', '')
-    if len(values)>=3 and len(set(values))>1 and len(set(labels))>1:
-      result=spearmanr(values,labels);rho=float(result.statistic);pvalue=float(result.pvalue)
-    correlation_rows.append(dict(tissue=tissue,cell_type=cell,gene=gene,measure=measure,n_selected=len(group),n_paired=len(paired),rho=rho,pvalue=pvalue,n_absent=sum(r['category']=='Absent' for r in paired),n_sparse=sum(r['category']=='Sparse' for r in paired),n_moderate=sum(r['category']=='Moderate' for r in paired),n_frequent=sum(r['category']=='Frequent' for r in paired),method='Spearman; ordinal categories; same paired samples'))
+    rho,pvalue=map(nz,ordinal_stats(values,labels))
+    correlation_rows.append(dict(tissue=tissue,cell_type=cell,gene=gene,measure=measure,n_selected=len(group),n_paired=len(paired),rho=rho,pvalue=pvalue,**{'n_'+c.lower():sum(r['category']==c for r in paired) for c in categories},method='Spearman; ordinal categories; same paired samples'))
   from matplotlib.ticker import MaxNLocator, ScalarFormatter
   plot_rng=random.Random(43)
   gene_color={'UNC13A':'#487895','STMN2':'#df8855','SYNJ2':'#9d72af','PHF2':'#c6a345'}[gene]
@@ -465,14 +443,14 @@ for tissue,cell,gene in sorted({(r['tissue'],r['cell_type'],r['gene']) for r in 
       if values:
         ax.boxplot([values],positions=[i],widths=.5,showfliers=False,patch_artist=True,boxprops=dict(facecolor=gene_color,edgecolor=gene_color,alpha=.65),medianprops=dict(color='black'),whiskerprops=dict(color=gene_color),capprops=dict(color=gene_color))
         ax.scatter([i+plot_rng.uniform(-.11,.11) for _ in values],values,s=18,color=gene_color,alpha=.55,zorder=3)
-    if not paired: ax.text(.5,.5,'No samples with both measures',ha='center',va='center',transform=ax.transAxes,wrap=True)
+    if not paired: note(ax,'No samples with both measures')
     ax.set_xticks(range(4));ax.set_xticklabels([cat+'\n(n='+str(sum(r['category']==cat for r in paired))+')' for cat in categories],fontsize=9)
     ax.set_xlabel(cell.title()+' pTDP-43 inclusions');ax.set_ylabel(label)
     ax.yaxis.set_major_locator(MaxNLocator(nbins=5));fmt=ScalarFormatter(useOffset=False);fmt.set_scientific(False);ax.yaxis.set_major_formatter(fmt)
     ax.grid(axis='y',alpha=.2);ax.set_axisbelow(True)
   fig.suptitle(tissue.replace('_',' ')+' | '+cell.title()+' | '+gene+'\nSame subjects for both measures (n='+str(len(paired))+')',fontsize=13)
   fig.savefig(out/f'{tissue}_{cell}_{gene}_psi_vs_rpm.png',dpi=170);plt.close(fig)
-write('psi_rpm_correlations.tsv',correlation_rows,['tissue','cell_type','gene','measure','n_selected','n_paired','rho','pvalue','n_absent','n_sparse','n_moderate','n_frequent','method'])
+write('psi_rpm_correlations.tsv',correlation_rows)
 with (out/'issues.tsv').open('w') as f:
   w=csv.writer(f,delimiter='\t');w.writerow(['file','issue']);w.writerows(issues)
 print('Output:',out,'samples:',len(rows),'issues:',len(issues),'minimum circ reads:',mincirc,'minimum competing junction reads:',minj)
@@ -588,47 +566,85 @@ for (i in seq_len(nrow(keys))) {
  eval(parse(text=plot_code),envir=environment())
 }
 MATCHED_R
-# Multiple linear regression (OLS, lm) per tissue x neuronal/glial:
-#   Y = β0 + β1*X1 + β2*X2 + β3*X3 + β4*X4 + ε
-#   Y = pTDP-43 grade (Absent 0, Sparse 1, Moderate 2, Frequent 3); X1..X4 = UNC13A, STMN2, SYNJ2, PHF2 CE usage %.
+# Regressions per tissue x neuronal/glial. X1..X4 = CE usage %; one sample per subject; complete cases.
+#   Linear (lm):          Y = β0 + β1*X1 + ... + β4*X4 + ε,  Y = pTDP-43 grade 0-3 (Absent, Sparse, Moderate, Frequent)
+#   Ordinal (polr):       logit P(Y > j) = αj + β1*X1 + ... + β4*X4,  Y = ordered factor; proportional odds, logit link
+#   Absent vs Frequent (glm, binomial): logit P(Frequent) = β0 + β1*X1 + ... + β4*X4;  Sparse/Moderate left out
 Rscript - <<'CE_REGRESSION'
 IN <- Sys.getenv("PREP_OUTDIR"); OUT <- Sys.getenv("OUTDIR"); G <- c("Absent","Sparse","Moderate","Frequent")
 rd <- function(f, ...) read.delim(file.path(IN, f), check.names = FALSE, na.strings = c("","NA"), ...)
 bed <- rd("CE.bed", header = FALSE, comment.char = ""); ces <- unique(sub("_CE.*$", "", bed[!grepl("^track", bed[[1]]), 4]))
 x <- merge(rd("samplesheet.tsv"), rd("ce_usage_matrix.tsv")[c("sample_id", ces)], by = "sample_id")
 x <- x[x$pathology_match %in% strsplit(Sys.getenv("CE_REG_MATCHES", "exact_sample,subject_tissue_different_specimen"), ",")[[1]] & !is.na(x$subject_id), ]
-B <- M <- list()
+# Forest plot: r = betas (one row per CE), eq = plotmath equation, fit/st = header lines, lab = text under each dot
+forest <- function(r, file, xlab, eq, fit, st, lab) {
+  k <- r$status == "ok"; if (!any(k)) return(invisible())
+  png(file.path(OUT, file), 1800, 1150, res = 170); on.exit(dev.off())
+  y <- rev(seq_along(k)); cl <- ifelse(k & r$p_value < 0.05, "#C0392B", "#5D6D7E"); xr <- range(c(r$ci_low, r$ci_high, 0), na.rm = TRUE)
+  par(mar = c(4.5, 7, 7.5, 2), las = 1)
+  plot(NA, xlim = xr, ylim = c(0.4, length(k) + 0.6), yaxt = "n", bty = "n", ylab = "", xlab = xlab)
+  u <- par("usr"); tx <- function(t, l, ...) mtext(t, 3, l, adj = 0, at = u[1], ...)
+  rect(u[1], y - 0.4, u[2], y + 0.4, col = c(NA, "#F4F6F7")[y %% 2 + 1], border = NA); abline(v = pretty(xr), col = "#E5E8E8"); abline(v = 0, lty = 2)
+  arrows(r$ci_low, y, r$ci_high, y, angle = 90, code = 3, length = 0.05, lwd = 2.5, col = cl); points(r$beta, y, pch = 21, bg = cl, col = "white", cex = 2.2)
+  x0 <- ifelse(k, r$beta, 0); text(x0, y + 0.27, parse(text = sprintf("beta[%d] ~ '%s'", seq_along(k), ifelse(k, sprintf("= %.3f [%.3f, %.3f]", r$beta, r$ci_low, r$ci_high), ": not estimable"))), cex = 0.85, col = cl, font = 2, xpd = TRUE)
+  text(x0[k], y[k] - 0.27, lab[k], cex = 0.85, col = cl[k], font = 2, xpd = TRUE); axis(2, y, paste(r$ce, "CE"), tick = FALSE, font = 2)
+  mtext("CE usage % = 100 x cryptic / (cryptic + canonical) junction reads", 3, 5.6, adj = 1, at = u[2], cex = 0.6, col = "grey40")
+  tx(sprintf("%s | %s pTDP-43", gsub("_", " ", r$tissue[1]), r$pathology[1]), 5.6, font = 2, cex = 1.3)
+  tx(parse(text = paste0(eq, paste0(" + beta[", seq_along(k), "] %.% ", r$ce, collapse = ""), if (grepl("^Y", eq)) " + epsilon")), 4.1)
+  tx(fit, 2.7, cex = 0.85); tx(st, 1.3, cex = 0.8, col = "grey35")
+}
+# Brant test of proportional odds: small p = CE effects differ between grade steps
+brant <- function(y, X) { J <- max(y) - 1; p <- ncol(X); X <- cbind(1, X)
+  F <- lapply(1:J, function(j) suppressWarnings(glm.fit(X, +(y > j), family = binomial()))); P <- sapply(F, fitted)
+  A <- lapply(1:J, function(j) tryCatch(solve(crossprod(X, X*P[, j]*(1 - P[, j]))), error = function(e) diag(Inf, p + 1))); if (any(sapply(A, diag) > 100)) return(NA)
+  V <- do.call(rbind, lapply(1:J, function(i) do.call(cbind, lapply(1:J, function(j) (A[[i]] %*% crossprod(X, X*(P[, max(i, j)] - P[, i]*P[, j])) %*% A[[j]])[-1, -1]))))
+  D <- cbind(1, -diag(J - 1)) %x% diag(p); b <- D %*% unlist(lapply(F, function(f) coef(f)[-1]))
+  pchisq(sum(b*solve(D %*% V %*% t(D), b)), (J - 1)*p, lower.tail = FALSE) }
+B <- M <- LB <- LM <- list()
 for (cell in c("neuronal","glial")) for (t in sort(unique(x$tissue))) {
   gc <- paste0("ptdp43_grade_", cell); d <- x[x$tissue == t & x[[gc]] %in% G, ]
   d <- d[!tapply(d[[gc]], d$subject_id, function(v) length(unique(v)) > 1)[d$subject_id], ]
   d <- d[order(d$subject_id, -rowSums(!is.na(d[ces])), d$sample_id), ]; d <- d[!duplicated(d$subject_id), ]
   d <- d[complete.cases(d[ces]), ]; d$grade <- match(d[[gc]], G) - 1
+  id <- data.frame(tissue = t, pathology = cell); cnt <- function(e) data.frame(n_subjects = nrow(e), setNames(as.list(tabulate(e$grade + 1, 4)), paste0("n_", tolower(G))))
   # if (nrow(d) < 20) next   # MIN_SUBJECTS filter (off)
+  # --- linear ---
   m <- if (nrow(d) > length(ces) + 1) lm(reformulate(ces, "grade"), d); s <- if (!is.null(m)) summary(m)
   co <- if (!is.null(m)) coef(s); ci <- if (!is.null(m)) suppressWarnings(confint(m))
-  for (g in ces) { e <- g %in% rownames(co); v <- if (e) c(co[g, 1:2], ci[g, ], co[g, 4]) else rep(NA, 5)
-    B[[length(B)+1]] <- data.frame(tissue = t, pathology = cell, ce = g, n_subjects = nrow(d), n_nonzero = sum(d[[g]] > 0),
-      beta = v[1], se = v[2], ci_low = v[3], ci_high = v[4], p_value = v[5], status = if (e) "ok" else "not_estimable", row.names = NULL) }
+  r <- do.call(rbind, lapply(ces, function(g) { e <- g %in% rownames(co); v <- if (e) c(co[g, 1:2], ci[g, ], co[g, 4]) else rep(NA, 5)
+    data.frame(id, ce = g, n_subjects = nrow(d), n_nonzero = sum(d[[g]] > 0),
+      beta = v[1], se = v[2], ci_low = v[3], ci_high = v[4], p_value = v[5], status = if (e) "ok" else "not_estimable", row.names = NULL) }))
   f <- s$fstatistic; w <- if (is.null(m)) rep(NA, 4) else c(co[1, 1], s$r.squared, s$adj.r.squared, if (is.null(f)) NA else pf(f[1], f[2], f[3], lower.tail = FALSE))
-  M[[length(M)+1]] <- data.frame(tissue = t, pathology = cell, n_subjects = nrow(d), setNames(as.list(tabulate(d$grade + 1, 4)), paste0("n_", tolower(G))),
-    intercept = w[1], r_squared = w[2], adj_r_squared = w[3], model_p_value = w[4], row.names = NULL)
+  B[[length(B)+1]] <- r; M[[length(M)+1]] <- data.frame(id, cnt(d), intercept = w[1], r_squared = w[2], adj_r_squared = w[3], model_p_value = w[4], row.names = NULL)
+  b <- ifelse(r$status == "ok", r$beta, 0)
+  forest(r, paste0("CE_linear_regression_", t, "_", cell, ".png"), expression(beta ~ "= change in pTDP-43 grade per +1% CE usage (95% CI)"), "Y == beta[0]",
+    paste0("Fitted: Y = ", sprintf("%.2f", w[1]), paste(sprintf(" %s %.2f*%s", c("+", "-")[(b < 0) + 1], abs(b), ces), collapse = "")),
+    bquote("Y = grade (Absent 0 ... Frequent 3)   n =" ~ .(nrow(d)) ~ "  " ~ R^2 == .(round(w[2], 2)) ~ "  adj." ~ R^2 == .(round(w[3], 2)) ~ "  model p =" ~ .(signif(w[4], 2))), sprintf("p = %.2g", r$p_value))
+  # --- logistic: fitted per +1 SD (stable), reported per +1% and per +1 SD ---
+  for (md in c("ordinal","absent_vs_frequent")) {
+    o <- md == "ordinal"; e <- if (o) d else d[d$grade %in% c(0, 3), ]; n <- nrow(e)
+    y <- droplevels(factor(e[[gc]], levels = G, ordered = TRUE)); nl <- nlevels(y); S <- sapply(e[ces], sd); k <- ces[S %in% S[is.finite(S) & S > 0]]
+    m <- if (length(k) && nl >= 2 + o && n > length(k) + nl) { z <- data.frame(y, scale(e[k])); f <- reformulate(k, "y")
+      tryCatch(suppressWarnings(if (o) MASS::polr(f, z, Hess = TRUE, method = "logistic", control = list(maxit = 1000)) else glm(f, binomial(link = "logit"), z)), error = function(e) NULL) }
+    b <- se <- setNames(rep(NA_real_, length(ces)), ces)
+    if (!is.null(m)) { b[k] <- coef(m)[k]; se[k] <- suppressWarnings(tryCatch(sqrt(diag(vcov(m)))[k], error = function(e) NA)) }
+    sp <- names(b) %in% k & !is.null(m) & !(is.finite(se) & se < 10); b[sp] <- se[sp] <- NA   # huge SE = CE splits the grades perfectly
+    q <- qnorm(0.975); r <- data.frame(model = md, id, ce = ces, n_subjects = n, n_nonzero = colSums(e[ces] > 0), beta = b/S, se = se/S, ci_low = (b - q*se)/S, ci_high = (b + q*se)/S,
+      p_value = 2*pnorm(-abs(b/se)), odds_ratio_per_1pct = exp(b/S), sd_usage = S, beta_per_sd = b, odds_ratio_per_sd = exp(b), or_sd_ci_low = exp(b - q*se), or_sd_ci_high = exp(b + q*se),
+      status = if (is.null(m) && length(k)) "fit_failed" else ifelse(sp, "separation", ifelse(is.na(b), "not_estimable", "ok")), row.names = NULL)
+    a <- rep(NA_real_, 3); lp <- r2 <- po <- NA
+    if (!is.null(m)) { tb <- table(y); D0 <- -2*sum(tb*log(tb/n)); lp <- pchisq(D0 - deviance(m), length(k), lower.tail = FALSE); r2 <- 1 - deviance(m)/D0
+      if (!any(sp)) { a0 <- if (o) -m$zeta else coef(m)[1]; a[seq_along(a0)] <- a0 - sum(b[k]*colMeans(e[k])/S[k]) }
+      if (o && !any(sp)) po <- brant(as.integer(y), as.matrix(z[-1])) }
+    LB[[length(LB)+1]] <- r; LM[[length(LM)+1]] <- data.frame(model = md, id, cnt(e), intercept_1 = a[1], intercept_2 = a[2], intercept_3 = a[3], mcfadden_r2 = r2, model_p_value = lp, prop_odds_p_value = po)
+    forest(r, paste0("CE_", if (o) "ordinal" else "absent_vs_frequent", "_logistic_", t, "_", cell, ".png"),
+      if (o) expression(beta ~ "= change in log-odds of a higher pTDP-43 grade per +1% CE usage (95% CI)") else expression(beta ~ "= change in log-odds of Frequent (vs Absent) per +1% CE usage (95% CI)"),
+      if (o) "logit ~ P(Y > j) == alpha[j]" else "logit ~ P(Frequent) == beta[0]",
+      if (o) paste0("Ordinal logistic (proportional odds). Intercepts: ", paste(sprintf("%.2f (> %s)", a[seq_len(nl - 1)], levels(y)[-nl]), collapse = ", ")) else sprintf("Binary logistic, Absent vs Frequent only. Intercept: %.2f", a[1]),
+      paste0("n = ", n, " (", paste(levels(y), table(y), collapse = ", "), ")   McFadden R2 = ", round(r2, 2), "   model p = ", signif(lp, 2), if (o) paste0("   prop. odds check p = ", signif(po, 2))),
+      sprintf("p = %.2g   |   OR per +1 SD = %.2f", r$p_value, r$odds_ratio_per_sd))
+  }
 }
-B <- do.call(rbind, B); M <- do.call(rbind, M)
-for (k in c("betas","models")) write.table(get(toupper(substr(k,1,1))), file.path(OUT, paste0("CE_linear_regression_", k, ".tsv")), sep = "\t", quote = FALSE, row.names = FALSE)
-for (i in seq_len(nrow(M))) { r <- B[B$tissue == M$tissue[i] & B$pathology == M$pathology[i], ]; k <- r$status == "ok"; if (!any(k)) next
-  png(file.path(OUT, paste0("CE_linear_regression_", M$tissue[i], "_", M$pathology[i], ".png")), 1800, 1150, res = 170)
-  y <- rev(seq_along(k)); cl <- ifelse(k & r$p_value < 0.05, "#C0392B", "#5D6D7E"); xr <- range(c(r$ci_low, r$ci_high, 0), na.rm = TRUE)
-  par(mar = c(4.5, 7, 7.5, 2), las = 1)
-  plot(NA, xlim = xr, ylim = c(0.4, length(k) + 0.6), yaxt = "n", bty = "n", ylab = "", xlab = expression(beta ~ "= change in pTDP-43 grade per +1% CE usage (95% CI)"))
-  u <- par("usr"); tx <- function(t, l, ...) mtext(t, 3, l, adj = 0, at = u[1], ...)
-  rect(u[1], y - 0.4, u[2], y + 0.4, col = c(NA, "#F4F6F7")[y %% 2 + 1], border = NA); abline(v = pretty(xr), col = "#E5E8E8"); abline(v = 0, lty = 2)
-  arrows(r$ci_low, y, r$ci_high, y, angle = 90, code = 3, length = 0.05, lwd = 2.5, col = cl); points(r$beta, y, pch = 21, bg = cl, col = "white", cex = 2.2)
-  x0 <- ifelse(k, r$beta, 0); text(x0, y + 0.27, parse(text = sprintf("beta[%d] ~ '%s'", seq_along(k), ifelse(k, sprintf("= %.3f [%.3f, %.3f]", r$beta, r$ci_low, r$ci_high), ": not estimable"))), cex = 0.85, col = cl, font = 2, xpd = TRUE)
-  text(x0[k], y[k] - 0.27, sprintf("p = %.2g", r$p_value[k]), cex = 0.85, col = cl[k], font = 2); axis(2, y, paste(r$ce, "CE"), tick = FALSE, font = 2)
-  mtext("CE usage % = 100 x cryptic / (cryptic + canonical) junction reads", 3, 5.6, adj = 1, at = u[2], cex = 0.6, col = "grey40")
-  tx(sprintf("%s | %s pTDP-43", gsub("_", " ", M$tissue[i]), M$pathology[i]), 5.6, font = 2, cex = 1.3)
-  tx(parse(text = paste0("Y == beta[0]", paste0(" + beta[", seq_along(k), "] %.% ", r$ce, collapse = ""), " + epsilon")), 4.1)
-  b <- ifelse(k, r$beta, 0); tx(paste0("Fitted: Y = ", sprintf("%.2f", M$intercept[i]), paste(sprintf(" %s %.2f*%s", c("+", "-")[(b < 0) + 1], abs(b), r$ce), collapse = "")), 2.7, cex = 0.85)
-  tx(bquote("Y = grade (Absent 0 ... Frequent 3)   n =" ~ .(M$n_subjects[i]) ~ "  " ~ R^2 == .(round(M$r_squared[i], 2)) ~ "  adj." ~ R^2 == .(round(M$adj_r_squared[i], 2)) ~ "  model p =" ~ .(signif(M$model_p_value[i], 2))), 1.3, cex = 0.8, col = "grey35")
-  dev.off() }
+sv <- function(l, f) write.table(do.call(rbind, l), file.path(OUT, f), sep = "\t", quote = FALSE, row.names = FALSE)
+sv(B, "CE_linear_regression_betas.tsv"); sv(M, "CE_linear_regression_models.tsv"); sv(LB, "CE_logistic_regression_betas.tsv"); sv(LM, "CE_logistic_regression_models.tsv")
 CE_REGRESSION
