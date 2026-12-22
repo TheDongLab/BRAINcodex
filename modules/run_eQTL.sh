@@ -201,10 +201,6 @@ fwrite(y[,.(geneid,snpid)],paste0(prefix,".top_for_boxplot.txt"),sep="\t")
 message("STMN2 FDR-significant pairs: ",nrow(y))
 RSTMN2
     if [[ "$MODE" == splicing ]]; then
-        # Re-fit every cis pair with host-gene expression (and host gene x interaction terms).
-        echo "[splicing] Re-fitting cis pairs with host-gene expression..."
-        Rscript "$PIPELINE/_splicing_host_gene_adjust.R" "$CIS_FILE" "$SNP_FILE" "$EXPR_FILE" "$COV_FILE" \
-            "$INDIR/selected_samples.tsv" "$BASE" "$RUN_TYPE" "$OUTPUT_PREFIX"
         if [[ "$INTERACTION_VARIABLE" != STMN2_z || "$RUN_TYPE" != interaction ]]; then
             echo "Splicing run complete: $OUTDIR"
             exit 0
