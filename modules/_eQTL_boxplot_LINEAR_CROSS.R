@@ -52,13 +52,28 @@ stmn2_pathology <- function(scores, sample_ids, tissue, expr_file, experiment) {
     answer$category[i]<-tmp$tdp43_neuronal[1]; answer$match_type[i]<-if(any(tmp$pathology_match=='exact_sample')) 'exact_sample' else 'subject_tissue_different_specimen'
   }; answer
 }
+# Drop genotype groupings with one non-empty group, or that split donors the same
+# way as an earlier grouping. Additive is always kept.
+stmn2_distinct_groupings <- function(v, use) {
+  keep <- list(); seen <- character()
+  for (a in v) {
+    g <- a[[2]][use]; key <- paste(match(g, unique(g)), collapse=",")
+    if (length(keep) && (length(unique(g)) < 2L || key %in% seen)) next
+    keep <- c(keep, list(a)); seen <- c(seen, key)
+  }
+  keep
+}
 stmn2_extra_page <- function(y, genotype, read_counts, path, sample_ids, event, snp, beta, pv, counted, label, out_dir, tissue, collect=FALSE) {
   group <- ifelse(path$category %in% c('Absent','Sparse'),'Absent/Sparse',ifelse(path$category %in% c('Moderate','Frequent'),'Moderate/Frequent',NA_character_))
   rg<-ifelse(read_counts>=2,'>=2','<2'); ok<-is.finite(y)&is.finite(genotype)&genotype %in% 0:2 & is.finite(read_counts)
-  old<-par(no.readonly=TRUE); on.exit(par(old),add=TRUE); par(mfrow=c(3,2),mar=c(5,4,3,1),oma=c(0,0,3,0))
+  old<-par(no.readonly=TRUE); on.exit(par(old),add=TRUE)
   panel <- function(g, lev, title, use) { v<-y[use]; g<-g[use]; r<-rg[use]; if(!length(v)) {plot.new(); title(main=title); text(.5,.5,'No matched observations'); return()}; lim<-if(grepl('PSI|Circularization',label)) c(0,100) else range(v); if(diff(lim)==0) lim<-lim+c(-.5,.5); plot(NA,xlim=c(.5,length(lev)+.5),ylim=lim,xaxt='n',xlab='',ylab=label,main=title); axis(1,at=seq_along(lev),labels=paste0(lev,'\n(n=',vapply(lev,function(x)sum(g==x,na.rm=TRUE),integer(1)),')')); for(j in seq_along(lev)) for(k in 1:2) { vals<-v[!is.na(g)&g==lev[j]&r==c('<2','>=2')[k]]; if(!length(vals)) next; xpos<-j+ifelse(k==1,-.16,.16); boxplot(vals,at=xpos,add=TRUE,axes=FALSE,boxwex=.25,col=adjustcolor(c('#1b6ca8','#d66a15')[k],alpha.f=.25),outline=FALSE); points(jitter(rep(xpos,length(vals)),amount=.06),vals,pch=16,cex=.45,col=c('#1b6ca8','#d66a15')[k]) }; legend('topright',legend=c('STMN2 reads <2','STMN2 reads >=2'),col=c('#1b6ca8','#d66a15'),pch=16,bty='n',cex=.6) }
   v<-list(list('Additive',c('Ref/Ref','Het','Hom Alt')[genotype+1],c('Ref/Ref','Het','Hom Alt')),list('Dominant Alt',ifelse(genotype==0,'Ref/Ref','Any Alt'),c('Ref/Ref','Any Alt')),list('Recessive Alt',ifelse(genotype==2,'Hom Alt','Non-Hom Alt'),c('Non-Hom Alt','Hom Alt')))
-  for(a in v) {panel(a[[2]],a[[3]],a[[1]],ok); panel(group,c('Absent/Sparse','Moderate/Frequent'),'Neuronal pTDP-43',ok&!is.na(group))}
+  v<-stmn2_distinct_groupings(v,ok)
+  par(mfrow=if(length(v)==1L) c(1,2) else c(2,2),mar=c(5,4,3,1),oma=c(0,0,3,0))
+  for(a in v) panel(a[[2]],a[[3]],a[[1]],ok)
+  # Pathology does not depend on genotype grouping, so draw it once.
+  panel(group,c('Absent/Sparse','Moderate/Frequent'),'Neuronal pTDP-43',ok&!is.na(group))
   mtext(paste0(event,' | ',snp,' | Interaction p = ',format.pval(pv,digits=3,eps=0),' | Beta = ',formatC(beta,digits=3,format='g'),' (counted ',counted,')'),outer=TRUE,line=1,cex=.8)
   if(collect) { o<-data.table::data.table(donor=sample_ids,event_id=event,snpid=snp,phenotype=y,alt_genotype=genotype,cryptic_reads=read_counts,pathology=path$category,pathology_group=group,pathology_match=path$match_type,plotted=ok); data.table::fwrite(o,file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv')),sep='\t',append=file.exists(file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv'))),col.names=!file.exists(file.path(out_dir,paste0(tissue,'_STMN2_',Sys.getenv("STMN2_PLOT_SET", "top30"),'_plot_sample_summary.tsv'))),na='NA') }
 }
